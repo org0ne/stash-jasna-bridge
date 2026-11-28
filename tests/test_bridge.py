@@ -1539,6 +1539,52 @@ class Batch(unittest.TestCase):
         self.assertIsNone(body["batch"]["gpu_fault"])
         self.assertEqual(self.wait_state(a["job"]["id"], {"done", "failed"})["state"], "done")
 
+    def test_a_quiet_job_is_killed_and_a_busy_one_is_not(self):
+        self.h.cfg.batch_stall_min = 0.03   # 1.8 s
+        # writes its bar every 0.25 s: never quiet for long, so it runs to the end
+        st, busy, _ = self.submit(flags=["--fake-delay", "2"])
+        job = self.wait_state(busy["job"]["id"], {"done", "failed"})
+        self.assertEqual(job["state"], "done", job["error"])
+        # first bar after 3.75 s: killed as stalled; the GPU still passes, so the queue goes on
+        st, quiet, _ = self.submit(preset="quiet", output_path=self.out.replace("LTX", "quiet"),
+                                   flags=["--fake-delay", "30"])
+        st, after, _ = self.submit(preset="after", output_path=self.out.replace("LTX", "after"))
+        running = self.wait_state(quiet["job"]["id"], {"running"})
+        job = self.wait_state(quiet["job"]["id"], {"done", "failed"})
+        self.assertEqual(job["state"], "failed"); self.assertIn("stalled: no output", job["error"])
+        self.assertNotIn("paused", job["error"])
+        self.assertIsNone(job["quiet_s"])   # only reported while running
+        self.assertEqual(self.wait_state(after["job"]["id"], {"done", "failed"})["state"], "done")
+        self.assertFalse(self.h.call("GET", "/health")[1]["batch"]["paused"])
+        self.assertIsNotNone(running["quiet_s"])
+
+    def test_a_stall_on_a_dead_gpu_pauses_the_queue(self):
+        self.h.cfg.batch_stall_min = 0.03
+        st, a, _ = self.submit(flags=["--fake-delay", "30"])
+        st, b, _ = self.submit(preset="next", output_path=self.out.replace("LTX", "next"))
+        self.wait_state(a["job"]["id"], {"running"})
+        self.h.gpu_ok = False   # wedged while the job ran: the probe after the kill fails
+        job = self.wait_state(a["job"]["id"], {"done", "failed"})
+        self.assertIn("stalled", job["error"]); self.assertIn("queue paused", job["error"])
+        st, body, _ = self.h.call("GET", "/health")
+        self.assertTrue(body["batch"]["paused"])
+        self.assertIn("stalled", body["batch"]["gpu_fault"]["detail"])
+        self.assertIn("CUDA_ERROR_LAUNCH_TIMEOUT", body["batch"]["gpu_fault"]["detail"])
+        self.assertEqual(self.h.call("GET", f"/jobs/{b['job']['id']}")[1]["job"]["state"], "queued")
+
+    def test_a_stalled_jasna_that_will_not_die_pauses_the_queue(self):
+        self.h.cfg.batch_stall_min = 0.03
+        kept = []
+        self.h.jobs._kill = kept.append   # stands in for a process stuck in the driver
+        st, a, _ = self.submit(flags=["--fake-delay", "30"])
+        try:
+            job = self.wait_state(a["job"]["id"], {"done", "failed"})
+            self.assertIn("would not die", job["error"])
+            self.assertTrue(self.h.call("GET", "/health")[1]["batch"]["paused"])
+        finally:
+            for proc in kept:
+                proc.kill(); proc.wait()
+
     def test_check_reports_the_cuda_probe(self):
         st, body, _ = self.h.call("GET", "/batch/check")
         probe = next(c for c in body["checks"] if c["label"] == "GPU runs CUDA work")

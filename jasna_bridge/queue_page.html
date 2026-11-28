@@ -59,6 +59,7 @@
   .bar i { display: block; height: 100%; width: 0; background: var(--run); transition: width .6s ease; }
   .bar.unknown { background: repeating-linear-gradient(90deg, var(--chip) 0 6px, var(--line) 6px 12px); }
   .sub.prog { font-variant-numeric: tabular-nums; }
+  .sub.prog .quiet { color: var(--warn); font-weight: 600; }
   .passes { grid-column: 1 / 4; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: center;
     margin-top: 10px; font-size: 13px; }
   .passes .lbl { color: var(--text); font-weight: 600; white-space: nowrap; }
@@ -247,6 +248,7 @@
   const UPSCALE_STAGES = ["reading the source file", "upscaling"];
   const isLtx = (j) => (j.flags || []).some((f, i, a) => a[i - 1] === "--restoration-model-name" && /^ltx/i.test(f));
   const isUpscale = (j) => (j.flags || []).some((f) => f === "--upscale" || f === "-upscale");
+  const QUIET_WARN_S = 300;
   function progressBar(j) {
     const p = j.progress || {};
     const pct = p.percent;
@@ -273,8 +275,12 @@
       if (p.run_left_s != null) bits.push(`${fmtDur(p.run_left_s)} left in all`);
       if (p.rate) bits.push(p.rate);
     }
+    // Jasna's bar writes every few seconds; a log quiet for minutes is a job
+    // that may be hung (the bridge kills it at batch.stall_min).
+    const quiet = j.quiet_s != null && j.quiet_s >= QUIET_WARN_S
+      ? ` <span class="quiet" title="Nothing written to the job log for ${fmtDur(j.quiet_s)}; the bridge kills a job quiet for batch.stall_min (30 min by default)">· no output for ${fmtDur(j.quiet_s)}</span>` : "";
     return `<span class="passes">${label ? `<span class="lbl">${label}</span>` : ""}<span class="steps${label ? "" : " solo"}">${steps}</span></span>
-      <span class="sub prog">${esc(bits.join(" · "))}</span>`;
+      <span class="sub prog">${esc(bits.join(" · "))}${quiet}</span>`;
   }
 
   function renderJob(node, j, pos, grip) {

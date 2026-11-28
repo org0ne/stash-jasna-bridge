@@ -102,3 +102,6 @@ gpu_check = true            # before every job, a small CUDA probe (context, 1 M
                             #   fails it or takes longer than gpu_check_timeout_s pauses the queue with the
                             #   reason instead of starting the job into a locked card
 gpu_check_timeout_s = 30
+stall_min = 30              # a running job whose log has had no new output for this long is killed and
+                            #   failed (2026-11-28: a wedged GPU left an LTX job hung for 3 h); the queue is
+                            #   paused too if Jasna will not die or the GPU probe then fails. 0 = never

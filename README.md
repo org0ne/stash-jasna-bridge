@@ -296,6 +296,19 @@ optional `[[paths.map]]` rewrites.
   it from the host if the reboot stalls on the NVIDIA driver's shutdown);
   *Resume* clears the fault. `/batch/check` runs the same probe.
   `batch.gpu_check = false` turns it off.
+- **Stalled jobs.** Jasna's progress bar writes to the job log every few
+  seconds, so a log that stays quiet means a hung job: on 2026-11-28 the
+  4090 wedged (Xid 38/109) as an LTX job's compose pass began, and the job
+  sat for 3 hours writing nothing, its LTX worker a zombie with a thread
+  stuck in the driver. A running job (adopted ones too) whose log gets no
+  new output for `batch.stall_min` minutes (30; 0 turns it off) is killed
+  and failed with "stalled: no output for N min". If Jasna will not die,
+  or the GPU probe then fails, the queue is paused with `gpu_fault` as the
+  pre-job check would; otherwise the next job starts. While a job runs,
+  `GET /jobs` reports `quiet_s` (seconds since the log was last written)
+  and `progress.updated` is the log's last write, not the last poll, so the
+  `/queue` page shows "no output for ..." once a job has been quiet for
+  5 minutes.
 - **Queue order.** Jobs run lowest `rank` first; a job's rank is its
   submission time until `POST /jobs/{id}/move` (the `/queue` page's
   drag) renumbers the queued jobs 0, 1, 2 ..., so later submissions still

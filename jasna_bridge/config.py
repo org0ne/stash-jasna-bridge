@@ -115,6 +115,7 @@ class Config:
     batch_ffmpeg: str = ""           # ffmpeg for the audio fix-up of finished outputs (audio.py); blank: on PATH
     batch_gpu_check: bool = True     # run a small CUDA probe before every job; a GPU that fails it pauses the queue
     batch_gpu_check_timeout_s: float = 30.0   # (gpucheck.py) how long the probe may take
+    batch_stall_min: float = 30.0    # a job whose log gets no output for this long is killed and failed; 0 = never
 
     # [gpu]: whole-GPU load sampled with nvidia-smi for the queue page's
     # sparkline (gpu.py). Off automatically where nvidia-smi is missing.
@@ -278,6 +279,7 @@ def from_dict(data: dict) -> Config:
     cfg.batch_ffmpeg = _get(batch, "ffmpeg", cfg.batch_ffmpeg)
     cfg.batch_gpu_check = _get(batch, "gpu_check", cfg.batch_gpu_check)
     cfg.batch_gpu_check_timeout_s = _get(batch, "gpu_check_timeout_s", cfg.batch_gpu_check_timeout_s)
+    cfg.batch_stall_min = _get(batch, "stall_min", cfg.batch_stall_min)
     gpu = data.get("gpu", {})
     cfg.gpu_sample = _get(gpu, "sample", cfg.gpu_sample)
     cfg.gpu_sample_seconds = _get(gpu, "sample_seconds", cfg.gpu_sample_seconds)

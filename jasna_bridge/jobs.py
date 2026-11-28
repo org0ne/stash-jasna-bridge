@@ -81,8 +81,10 @@ class Job:
     pid: int | None = None   # Jasna's pid while running (so a restarted bridge can adopt it)
     head: bool = False       # put back at the front by a pause (shown on the queue page)
     rank: float | None = None   # queue order, lowest runs first: submission time until moved (move())
-    # Parsed from Jasna's progress bar in the log: {"percent", "eta_s", "rate", "detail", "updated"}
+    # Parsed from Jasna's progress bar in the log: {"percent", "eta_s", "rate", "detail", "updated"};
+    # "updated" is when the log was last written, not when it was last read
     progress: dict | None = None
+    output_at: float | None = None   # the job log's last write while running (stall detection)
 
     def __post_init__(self):
         if self.rank is None:
@@ -90,7 +92,10 @@ class Job:
 
     def public(self) -> dict:
         d = asdict(self)
-        d["running_s"] = round(time.time() - self.started, 1) if self.state == "running" and self.started else None
+        running = self.state == "running" and self.started
+        d["running_s"] = round(time.time() - self.started, 1) if running else None
+        # seconds since Jasna last wrote to its log: the queue page flags a quiet job
+        d["quiet_s"] = round(max(0.0, time.time() - (self.output_at or self.started)), 1) if running else None
         return d
 
     def brief(self) -> dict:
@@ -587,6 +592,7 @@ class JobQueue:
         with self.lock:
             job.state, job.started, job.attempts, job.head = "running", time.time(), job.attempts + 1, False
             job.command, job.error, job.exit_code, job.progress, job.pid = cmd, "", None, None, None
+            job.output_at = None
             job.jasna_version = self.sessions.procs.version_string() if hasattr(self.sessions.procs, "version_string") else ""
             self.current = job
         self._save()
@@ -612,6 +618,7 @@ class JobQueue:
         self._save()
         deadline = time.monotonic() + cfg.batch_job_timeout_h * 3600 if cfg.batch_job_timeout_h else None
         timed_out = False
+        stalled = None
         last_progress = 0.0
         while proc.poll() is None:
             if self._stop.is_set() and cfg.batch_keep_running_on_restart:
@@ -624,7 +631,18 @@ class JobQueue:
             if time.monotonic() - last_progress >= self.PROGRESS_POLL_S:
                 last_progress = time.monotonic()
                 self._update_progress(job)
+                stalled = self._stalled(job)
+                if stalled:
+                    log.error("job %s: no output for %.0f min (batch.stall_min), killing", job.id, stalled / 60)
+                    self._kill(proc)
+                    break
             time.sleep(0.5)
+        if stalled:
+            with self.lock:
+                self.proc = None
+                self._cancel_requested.discard(job.id)
+                self._requeue_requested.discard(job.id)
+            return self._fail_stalled(job, stalled, proc.poll() is None, out_tmp, work)
         proc.wait()
         with self.lock:
             self.proc = None
@@ -780,6 +798,22 @@ class JobQueue:
                 if time.monotonic() - last_progress >= self.PROGRESS_POLL_S:
                     last_progress = time.monotonic()
                     self._update_progress(job)
+                    stalled = self._stalled(job)
+                    if stalled:
+                        log.error("job %s: no output for %.0f min (batch.stall_min), killing adopted pid %s",
+                                  job.id, stalled / 60, pid)
+                        for sig in (signal.SIGTERM, signal.SIGKILL):
+                            try:
+                                os.killpg(pid, sig)
+                            except ProcessLookupError:
+                                break
+                            time.sleep(10 if sig == signal.SIGTERM else 5)
+                            if not self._is_job_process(pid, job):
+                                break
+                        with self.lock:
+                            self._cancel_requested.discard(job.id)
+                            self._requeue_requested.discard(job.id)
+                        return self._fail_stalled(job, stalled, self._is_job_process(pid, job), out_tmp, work)
                 time.sleep(1.0)
             with self.lock:
                 cancelled = job.id in self._cancel_requested
@@ -829,18 +863,63 @@ class JobQueue:
         if not job.log_file:
             return
         try:
-            size = os.path.getsize(job.log_file)
+            st = os.stat(job.log_file)
+            with self.lock:
+                job.output_at = st.st_mtime
+            if job.progress and job.progress.get("updated") == st.st_mtime:
+                return   # nothing new since the last read
             with open(job.log_file, "rb") as fh:
-                if size > 16384:
-                    fh.seek(size - 16384)
+                if st.st_size > 16384:
+                    fh.seek(st.st_size - 16384)
                 tail = fh.read().decode(errors="replace")
         except OSError:
             return
         parsed = parse_progress(tail)
         if parsed is not None:
-            parsed["updated"] = time.time()
+            parsed["updated"] = st.st_mtime
             with self.lock:
                 job.progress = parsed
+
+    def _stalled(self, job: Job) -> float | None:
+        """Seconds the running job's log has been quiet, once that is over
+        batch.stall_min; None while it is not (or the check is off). Jasna's
+        progress bar writes every few seconds; the quietest normal stretches
+        (model loads, the wrapper reading a large source) take minutes. On
+        2026-11-28 a GPU wedge (Xid 38/109) at the start of an LTX compose pass
+        left the job hung, writing nothing, for 3 hours."""
+        limit = self.cfg.batch_stall_min * 60
+        since = job.output_at or job.started
+        if not limit or not since:
+            return None
+        quiet = time.time() - since
+        return quiet if quiet > limit else None
+
+    def _fail_stalled(self, job: Job, quiet_s: float, alive: bool, out_tmp: str, work: str) -> None:
+        """Fail a job killed for going quiet. A Jasna that will not die (a
+        thread stuck in the NVIDIA driver) or a GPU that then fails the probe
+        pauses the queue, as the pre-job check would; otherwise the queue goes
+        on with the next job."""
+        mins = quiet_s / 60
+        if alive:
+            ok, detail = False, "Jasna would not die after SIGKILL (stuck in the GPU driver)"
+        elif self.cfg.batch_gpu_check:
+            ok, detail = self.gpu_probe(self.cfg.batch_gpu_check_timeout_s)
+        else:
+            ok, detail = True, ""
+        if not ok:
+            with self.lock:
+                self.paused, self.paused_since = True, time.time()
+                self.gpu_fault = {"at": self.paused_since, "job": job.id,
+                                  "detail": f"job {job.id} stalled ({mins:.0f} min without output): {detail}"}
+            log.error("batch queue paused after the stall of job %s: %s. Reboot the host (reset the VM if the "
+                      "reboot stalls), then resume the queue.", job.id, detail)
+        self._discard(out_tmp)
+        if not alive:
+            shutil.rmtree(work, ignore_errors=True)
+        error = f"stalled: no output for {mins:.0f} min (batch.stall_min), killed"
+        if not ok:
+            error += f"; {detail}; queue paused, reboot the host"
+        self._finish(job, "failed", error)
 
     def _preflight(self, job: Job, out_tmp: str) -> str:
         cfg = self.cfg

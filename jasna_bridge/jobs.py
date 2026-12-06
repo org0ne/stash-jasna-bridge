@@ -699,31 +699,67 @@ class JobQueue:
 
     RETARGET_FLAG = "--retarget-high-fps"
 
+    RETARGET_VALUES = ("auto", "on", "off")
+    # 0.13.0 made the switch a choice (auto|on|off, default auto = halve with
+    # LTX) and rejects the bare flag: "expected one argument".
+    RETARGET_VALUE_SINCE = (0, 13, 0)
+
     def _jasna_flags(self, job: Job, flags: list[str]) -> list[str]:
-        """The job's flags, less --retarget-high-fps when the source only
-        says it is 50-60 fps: Jasna goes by the container rate and would
-        keep every other frame of a 29.97 fps file (WMVs with 1 ms
-        timestamps read as 59.94). Without the flag Jasna keeps every frame
-        and the source's timing (checked on DV-1400.wmv, 2026-11-14)."""
-        if self.RETARGET_FLAG not in flags or not os.path.isfile(job.source):
-            return flags
+        """The job's flags with --retarget-high-fps fitted to the Jasna about
+        to run. Up to 0.12 it is a bare switch; from 0.13 it takes a value,
+        so a bare one (presets, jobs queued before the upgrade) becomes "on".
+        When the source only says it is 50-60 fps, Jasna goes by the
+        container rate and would keep every other frame of a 29.97 fps file
+        (WMVs with 1 ms timestamps read as 59.94): the switch is then left
+        out (0.12) or set to "off" (0.13, whose default halves LTX jobs too).
+        Without halving Jasna keeps every frame and the source's timing
+        (checked on DV-1400.wmv, 2026-11-14)."""
+        from .jasna import jasna_version_from_path
+        takes_value = (jasna_version_from_path(self.cfg.jasna_binary) or (0, 0, 0)) >= self.RETARGET_VALUE_SINCE
+        # pull every --retarget-high-fps [value] out; the last one wins, as in argparse
+        rest: list[str] = []
+        setting: str | None = None
+        i = 0
+        while i < len(flags):
+            arg = flags[i]
+            if arg == self.RETARGET_FLAG:
+                if i + 1 < len(flags) and flags[i + 1] in self.RETARGET_VALUES:
+                    setting, i = flags[i + 1], i + 2
+                else:
+                    setting, i = "on", i + 1
+                continue
+            if arg.startswith(self.RETARGET_FLAG + "="):
+                setting = arg.split("=", 1)[1]
+            else:
+                rest.append(arg)
+            i += 1
+
+        def with_setting(value: str | None) -> list[str]:
+            if value is None or (not takes_value and value == "off"):
+                return rest
+            return [*rest, self.RETARGET_FLAG, *([value] if takes_value else [])]
+
+        # 0.12 halves only with the switch; 0.13 also by default ("auto")
+        halves = setting in ("on", "auto") or (takes_value and setting is None)
+        if not halves or not os.path.isfile(job.source):
+            return with_setting(setting)
         _, ffprobe = audio_fix.find_tools(self.cfg.batch_ffmpeg)
         if not ffprobe:
-            return flags
+            return with_setting(setting)
         try:
             wrong = audio_fix.mislabelled_high_rate(job.source, ffprobe)
         except audio_fix.AudioError as err:
             log.warning("job %s: source frame rate not checked: %s", job.id, err)
-            return flags
+            return with_setting(setting)
         if not wrong:
-            return flags
-        note = (f"{self.RETARGET_FLAG} left out: the source says {wrong[0]:.2f} fps but its frames come at "
-                f"{wrong[1]:.2f} fps, so Jasna would drop every other frame")
+            return with_setting(setting)
+        note = (f"{self.RETARGET_FLAG} {'set to off' if takes_value else 'left out'}: the source says "
+                f"{wrong[0]:.2f} fps but its frames come at {wrong[1]:.2f} fps, so Jasna would drop every other frame")
         log.info("job %s: %s", job.id, note)
         with self.lock:
             if note not in job.notes:
                 job.notes.append(note)
-        return [f for f in flags if f != self.RETARGET_FLAG]
+        return with_setting("off")
 
     def _fix_output(self, job: Job, out_tmp: str) -> None:
         """One stream-copy remux of the finished file when its audio is not

@@ -350,6 +350,12 @@ optional `[[paths.map]]` rewrites.
   but the frames come at under two thirds of that, the flag is left out
   of the command and the job gets a note. Without it Jasna keeps every
   frame and the source's timing.
+  Jasna 0.13.0 made the flag a choice (`auto|on|off`, default `auto`:
+  halve LTX jobs) and rejects it bare. For 0.13 and later (by the
+  version in the binary's path) the bridge turns a bare flag, from a
+  preset or a job queued before the upgrade, into `--retarget-high-fps
+  on`, and a mislabelled source gets `--retarget-high-fps off`, even
+  with no flag, because `auto` would halve it.
 - **Progress and restarts.** Jobs run with Jasna's progress bar on
   (`batch.progress`); the bridge reads its last update from the job log
   every 3s and reports `progress: {percent, eta_s, rate, pass, passes,

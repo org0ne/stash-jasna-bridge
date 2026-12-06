@@ -2103,3 +2103,41 @@ class GpuProbe(unittest.TestCase):
         with unittest.mock.patch.object(gpucheck, "PROBE", "print('cuInit failed: CUDA_ERROR_NO_DEVICE'); raise SystemExit(2)"):
             ok, detail = gpucheck.probe(10)
         self.assertFalse(ok); self.assertIn("CUDA_ERROR_NO_DEVICE", detail)
+
+
+class RetargetFlag(unittest.TestCase):
+    """--retarget-high-fps is a bare switch up to Jasna 0.12, a choice
+    (auto|on|off) from 0.13, which rejects the bare form."""
+
+    def flags(self, version: str, flags: list[str], mislabelled=None) -> list[str]:
+        import threading
+        from types import SimpleNamespace
+        from jasna_bridge import audio
+        q = object.__new__(JobQueue)
+        q.cfg = SimpleNamespace(jasna_binary=f"/opt/jasna-linux-nvidia-{version}/jasna", batch_ffmpeg="")
+        q.lock = threading.Lock()
+        job = SimpleNamespace(id="j", source=__file__, notes=[])
+        with unittest.mock.patch.object(audio, "find_tools", return_value=("ffmpeg", "ffprobe")), \
+             unittest.mock.patch.object(audio, "mislabelled_high_rate", return_value=mislabelled):
+            return q._jasna_flags(job, flags)
+
+    def test_old_jasna_keeps_the_bare_switch(self):
+        self.assertEqual(self.flags("0.12.4", ["--cq", "25", "--retarget-high-fps", "--ltx-overlap", "17"]),
+                         ["--cq", "25", "--ltx-overlap", "17", "--retarget-high-fps"])
+        self.assertEqual(self.flags("0.12.4", ["--retarget-high-fps"], mislabelled=(59.94, 29.97)), [])
+        self.assertEqual(self.flags("0.12.4", ["--cq", "25"], mislabelled=(59.94, 29.97)), ["--cq", "25"])
+
+    def test_new_jasna_gets_a_value(self):
+        self.assertEqual(self.flags("0.13.0", ["--retarget-high-fps", "--ltx-overlap", "17"]),
+                         ["--ltx-overlap", "17", "--retarget-high-fps", "on"])
+        self.assertEqual(self.flags("0.13.0", ["--retarget-high-fps", "auto"]), ["--retarget-high-fps", "auto"])
+        self.assertEqual(self.flags("0.13.0", ["--cq", "25"]), ["--cq", "25"])
+
+    def test_new_jasna_turns_halving_off_for_a_mislabelled_source(self):
+        self.assertEqual(self.flags("0.13.0", ["--retarget-high-fps"], mislabelled=(59.94, 29.97)),
+                         ["--retarget-high-fps", "off"])
+        # 0.13 halves LTX jobs by default, so no flag at all still needs "off"
+        self.assertEqual(self.flags("0.13.0", ["--cq", "25"], mislabelled=(59.94, 29.97)),
+                         ["--cq", "25", "--retarget-high-fps", "off"])
+        self.assertEqual(self.flags("0.13.0", ["--retarget-high-fps", "off"], mislabelled=(59.94, 29.97)),
+                         ["--retarget-high-fps", "off"])

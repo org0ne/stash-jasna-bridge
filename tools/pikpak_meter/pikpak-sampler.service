@@ -1,0 +1,14 @@
+# Who reads PikPak on this box (tools/pikpak_meter/client_sampler.py).
+# Install: cp tools/pikpak_meter/pikpak-sampler.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now pikpak-sampler
+[Unit]
+Description=PikPak reader sampler (which processes have /mnt/pikpak files open)
+
+[Service]
+ExecStart=/usr/bin/python3 /home/scott/Projects/stash-jasna-bridge/tools/pikpak_meter/client_sampler.py
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target

@@ -5,7 +5,7 @@
 Description=PikPak reader sampler (which processes have /mnt/pikpak files open)
 
 [Service]
-ExecStart=/usr/bin/python3 /home/scott/Projects/stash-jasna-bridge/tools/pikpak_meter/client_sampler.py
+ExecStart=/usr/bin/python3 /home/scott/Projects/stash-jasna-bridge/tools/pikpak_meter/client_sampler.py --serve 0.0.0.0:8793
 Restart=always
 RestartSec=10
 Nice=10

@@ -16,7 +16,7 @@ NAS (no linger and no sudo there, so crontab with a `flock` keep-alive):
 
 ```
 mkdir -p ~/pikpak-meter && cp nas_meter.py ~/pikpak-meter/
-L='flock -n $HOME/pikpak-meter/.lock python3 $HOME/pikpak-meter/nas_meter.py --db $HOME/pikpak-meter/meter.db run >> $HOME/pikpak-meter/meter.log 2>&1'
+L='flock -n $HOME/pikpak-meter/.lock python3 $HOME/pikpak-meter/nas_meter.py --db $HOME/pikpak-meter/meter.db run --serve 0.0.0.0:8794 >> $HOME/pikpak-meter/meter.log 2>&1'
 (crontab -l; echo "@reboot $L"; echo "*/5 * * * * $L") | crontab -
 ```
 
@@ -30,5 +30,11 @@ systemctl --user daemon-reload && systemctl --user enable --now pikpak-sampler
 ```
 
 The sampler's database is `~/.local/state/pikpak-meter/sampler.db`.
+
+## jav-scout's Usage tab
+
+Both services also answer over HTTP for jav-scout's Usage tab (0.70): the NAS meter with `run --serve 0.0.0.0:8794` (per-minute downloads and the RC counter), and the sampler with `--serve 0.0.0.0:8793` (its sessions). Every call needs `Authorization: Bearer <token>`, with the token read from `~/.config/pikpak-meter/token` (mode 600, the same on both machines). jav-scout's `.env` has the same value as `PIKPAK_METER_TOKEN`. The crontab line and `pikpak-sampler.service` already pass `--serve`.
+
+When restarting the NAS meter by hand, don't `pkill -f` a pattern that also appears in your own ssh command line, or it kills the session. Start it from a script file instead.
 
 Tests: `python3 -m unittest -v tests.test_pikpak_meter`

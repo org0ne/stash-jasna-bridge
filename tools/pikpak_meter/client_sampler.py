@@ -16,7 +16,13 @@ sampling interval catches it; something that opens and closes a file inside
 one interval and is never seen again only misses its attribution, not its
 bytes (the NAS meter still counts those).
 
-    client_sampler.py [--db ~/.local/state/pikpak-meter/sampler.db] [--interval 1]
+    client_sampler.py [--db ~/.local/state/pikpak-meter/sampler.db] [--interval 1] [--serve 0.0.0.0:8793]
+
+With --serve it also answers jav-scout's Usage tab over HTTP (every call
+needs "Authorization: Bearer <token>", read from --token-file):
+  GET /sessions?since=&until=   {rows: [[path, start, last, owner, detail, cmd]]},
+                                the sessions open at any time in that window
+  GET /health                   {ok, open}
 
 Runs as the user who owns the readers (it can only see its own processes'
 fds). Python stdlib only.
@@ -24,12 +30,17 @@ fds). Python stdlib only.
 from __future__ import annotations
 
 import argparse
+import hmac
+import json
 import os
 import re
 import signal
 import sqlite3
 import stat
+import threading
 import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -224,11 +235,61 @@ class Sampler:
         self.db.commit()
 
 
+def query(db: sqlite3.Connection, path: str) -> dict | None:
+    u = urllib.parse.urlsplit(path)
+    q = urllib.parse.parse_qs(u.query)
+    if u.path == "/sessions":
+        since = float((q.get("since") or ["0"])[0])
+        until = float((q.get("until") or ["1e12"])[0])
+        rows = db.execute("SELECT path, start, last, owner, detail, cmd FROM sessions WHERE last >= ? AND start < ?"
+                          " ORDER BY start", (since, until)).fetchall()
+        return {"rows": [list(r) for r in rows]}
+    if u.path == "/health":
+        return {"ok": True, "open": db.execute("SELECT COUNT(*) FROM sessions WHERE last >= ?",
+                                               (time.time() - 60,)).fetchone()[0]}
+    return None
+
+
+def serve(addr: str, db_path: str, token: str) -> ThreadingHTTPServer:
+    """Answer GETs from jav-scout in a thread, read-only, behind the token."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            got = self.headers.get("Authorization", "")
+            if not token or not hmac.compare_digest(got.encode(), f"Bearer {token}".encode()):
+                return self._send(401, {"error": "unauthorized"})
+            db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+            try:
+                body = query(db, self.path)
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            finally:
+                db.close()
+            self._send(200, body) if body is not None else self._send(404, {"error": "not found"})
+
+        def _send(self, code, body):
+            data = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    host, port = addr.rsplit(":", 1)
+    srv = ThreadingHTTPServer((host, int(port)), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--db", default="~/.local/state/pikpak-meter/sampler.db")
     p.add_argument("--root", default="/mnt/pikpak/")
     p.add_argument("--interval", type=float, default=1.0)
+    p.add_argument("--serve", help="HOST:PORT to answer jav-scout on, e.g. 0.0.0.0:8793")
+    p.add_argument("--token-file", default="~/.config/pikpak-meter/token")
     args = p.parse_args(argv)
     path = os.path.expanduser(args.db)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -236,6 +297,15 @@ def main(argv=None) -> None:
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
     sampler = Sampler(db, args.root)
+    if args.serve:
+        try:
+            with open(os.path.expanduser(args.token_file)) as f:
+                token = f.read().strip()
+        except FileNotFoundError:
+            token = ""
+        if not token:
+            raise SystemExit(f"--serve needs a token in {args.token_file}")
+        serve(args.serve, path, token)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))

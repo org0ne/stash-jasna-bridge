@@ -133,3 +133,56 @@ class ReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServeTest(unittest.TestCase):
+    """The endpoints jav-scout's Usage tab reads."""
+
+    def _get(self, port, path, token="t0k"):
+        import json as _json
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, _json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def test_meter_sums_downloads_per_minute(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.db")
+            db = nas_meter.open_db(path)
+            db.executemany("INSERT INTO downloads VALUES (?,?,?)",
+                           [(120.0, "a.mp4", 5), (150.0, "a.mp4", 7), (185.0, "a.mp4", 1), (130.0, "b.mp4", 2)])
+            db.execute("INSERT INTO totals VALUES (100, 1000, 0, 0)")
+            db.commit()
+            srv = nas_meter.serve("127.0.0.1:0", path, "t0k")
+            port = srv.server_address[1]
+            try:
+                self.assertEqual(self._get(port, "/downloads", "nope")[0], 401)
+                code, body = self._get(port, "/downloads?since=0&until=1000")
+                self.assertEqual(code, 200)
+                self.assertEqual(sorted(map(tuple, body["rows"])), [(120, "a.mp4", 12), (120, "b.mp4", 2), (180, "a.mp4", 1)])
+                self.assertEqual(self._get(port, "/downloads?since=180")[1]["rows"], [[180, "a.mp4", 1]])
+                self.assertEqual(self._get(port, "/totals")[1]["rows"], [[100.0, 1000, 0, 0]])
+                self.assertEqual(self._get(port, "/nope")[0], 404)
+            finally:
+                srv.shutdown()
+
+    def test_sampler_returns_sessions_open_in_the_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.db")
+            db = sqlite3.connect(path)
+            db.executescript(client_sampler.SCHEMA)
+            for p, s, l in (("a", 10, 20), ("b", 30, 40), ("c", 50, 60)):
+                db.execute("INSERT INTO sessions (pid, path, start, last, owner, detail, cmd) VALUES (1,?,?,?,'stash','ffmpeg','x')",
+                           (p, s, l))
+            db.commit()
+            srv = client_sampler.serve("127.0.0.1:0", path, "t0k")
+            try:
+                code, body = self._get(srv.server_address[1], "/sessions?since=35&until=55")
+                self.assertEqual(code, 200)
+                self.assertEqual([r[0] for r in body["rows"]], ["b", "c"])
+            finally:
+                srv.shutdown()

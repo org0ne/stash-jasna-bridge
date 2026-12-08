@@ -15,8 +15,15 @@ Tables (SQLite, --db):
                                downloads this script counted in that minute, and
                                the RC's error count
 
-    nas_meter.py [--db meter.db] run [--interval 5]
+    nas_meter.py [--db meter.db] run [--interval 5] [--serve 0.0.0.0:8794]
     nas_meter.py [--db meter.db] export --since <unix ts>   # JSON lines, for report.py
+
+With --serve, the same process answers jav-scout's Usage tab over HTTP
+(every call needs "Authorization: Bearer <token>", the token read from
+--token-file):
+  GET /downloads?since=&until=   {rows: [[minute, name, bytes]]}, summed per minute
+  GET /totals?since=&until=      {rows: [[ts, rc_bytes, dl_bytes, errors]]}
+  GET /health                    {ok, rows}
 
 The RC address and login come from --env (RCLONE_RC_USER / RCLONE_RC_PASS,
 the rclone-pikpak unit's EnvironmentFile) and --url. Python stdlib only.
@@ -25,12 +32,16 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hmac
 import json
 import os
 import sqlite3
 import sys
+import threading
 import time
+import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS downloads (ts REAL NOT NULL, name TEXT NOT NULL, bytes INTEGER NOT NULL);
@@ -133,10 +144,75 @@ def open_db(path: str) -> sqlite3.Connection:
     return db
 
 
+def query(db: sqlite3.Connection, path: str) -> dict | None:
+    """The answer to one GET, or None for an unknown path."""
+    u = urllib.parse.urlsplit(path)
+    q = urllib.parse.parse_qs(u.query)
+    since = float((q.get("since") or ["0"])[0])
+    until = float((q.get("until") or ["1e12"])[0])
+    if u.path == "/downloads":
+        rows = db.execute("SELECT CAST(ts / 60 AS INTEGER) * 60 AS m, name, SUM(bytes) FROM downloads"
+                          " WHERE ts >= ? AND ts < ? GROUP BY m, name ORDER BY m", (since, until)).fetchall()
+        return {"rows": [list(r) for r in rows]}
+    if u.path == "/totals":
+        rows = db.execute("SELECT ts, rc_bytes, dl_bytes, errors FROM totals WHERE ts >= ? AND ts < ? ORDER BY ts",
+                          (since, until)).fetchall()
+        return {"rows": [list(r) for r in rows]}
+    if u.path == "/health":
+        return {"ok": True, "rows": db.execute("SELECT COUNT(*) FROM downloads").fetchone()[0]}
+    return None
+
+
+def serve(addr: str, db_path: str, token: str) -> ThreadingHTTPServer:
+    """Answer GETs from jav-scout in a thread, read-only, behind the token."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            got = self.headers.get("Authorization", "")
+            if not token or not hmac.compare_digest(got.encode(), f"Bearer {token}".encode()):
+                return self._send(401, {"error": "unauthorized"})
+            db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+            try:
+                body = query(db, self.path)
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            finally:
+                db.close()
+            self._send(200, body) if body is not None else self._send(404, {"error": "not found"})
+
+        def _send(self, code, body):
+            data = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    host, port = addr.rsplit(":", 1)
+    srv = ThreadingHTTPServer((host, int(port)), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def read_token(path: str) -> str:
+    try:
+        with open(os.path.expanduser(path)) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
 def run(args) -> None:
     env = {**read_env(os.path.expanduser(args.env)), **os.environ}
     rc = RC(args.url, env.get("RCLONE_RC_USER"), env.get("RCLONE_RC_PASS"))
     db = open_db(os.path.expanduser(args.db))
+    if args.serve:
+        token = read_token(args.token_file)
+        if not token:
+            sys.exit(f"--serve needs a token in {args.token_file}")
+        serve(args.serve, os.path.expanduser(args.db), token)
     tr = Tracker(args.remote)
     minute_dl = 0
     next_total = 0.0
@@ -187,6 +263,8 @@ def main(argv=None) -> None:
     r.add_argument("--env", default="~/.config/rclone/rc.env")
     r.add_argument("--remote", default="pikpak:")
     r.add_argument("--interval", type=float, default=5)
+    r.add_argument("--serve", help="HOST:PORT to answer jav-scout on, e.g. 0.0.0.0:8794")
+    r.add_argument("--token-file", default="~/.config/pikpak-meter/token")
     e = sub.add_parser("export")
     e.add_argument("--since", type=float, default=0)
     args = p.parse_args(argv)

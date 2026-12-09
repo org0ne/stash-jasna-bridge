@@ -155,8 +155,24 @@ def rchar(pid: int) -> int | None:
     return None
 
 
+def args_under(pid: int, root: str) -> list[str]:
+    """Files under root named in a process's arguments (--input PATH, --input=PATH, PATH)."""
+    raw = _read(f"/proc/{pid}/cmdline") or ""
+    out = []
+    for a in raw.split("\0"):
+        if "=" in a and not a.startswith(root):
+            a = a.split("=", 1)[1]
+        if a.startswith(root) and len(a) > len(root):
+            out.append(a[len(root):])
+    return out
+
+
 def scan(root: str) -> dict[tuple[int, str], int]:
-    """{(pid, path relative to root): furthest fd offset} for files open under root."""
+    """{(pid, path relative to root): furthest fd offset} for files open under root.
+
+    A process that made itself non-dumpable (Jasna's binary does) hides its
+    fds and io even from its own user; for one of those, a file under root
+    named in its arguments counts as open, with no offset."""
     out: dict[tuple[int, str], int] = {}
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -164,6 +180,10 @@ def scan(root: str) -> dict[tuple[int, str], int]:
         pid = int(d)
         try:
             fds = os.listdir(f"/proc/{pid}/fd")
+        except PermissionError:
+            for path in args_under(pid, root):
+                out.setdefault((pid, path), 0)
+            continue
         except OSError:
             continue
         for fd in fds:

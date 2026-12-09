@@ -2,13 +2,22 @@
 
 Where PikPak's monthly download quota goes. Standalone tools, not part of the bridge.
 
-- `nas_meter.py` runs on the NAS (192.168.11.102) next to the rclone mount. Every 5 s it reads the mount's RC (`core/stats` and `core/transferred`) and records how many bytes each file downloaded from PikPak. Reads served from the VFS cache are not counted, so this is what the quota sees.
-- `client_sampler.py` runs on debeast as a systemd user service (`pikpak-sampler.service`). Every second it records which processes have files under `/mnt/pikpak` open, and which service each belongs to: Stash (with the plugin, if any), the Jasna bridge, the WhisperJAV agent, or manual.
+- `nas_meter.py` runs on the NAS (192.168.11.102) next to the rclone mount. Every 5 s it reads the mount's RC (`core/stats` and `core/transferred`) and records how many bytes each file downloaded from PikPak. Reads served from the VFS cache are not counted. Server-side moves and copies (pikpak: to pikpak:, as in jav-scout's accepts and jasna-batch's cloud archive) are not counted either: rclone lists them at full size, but they cost no quota (tested 2026-12-08).
+- `client_sampler.py` runs on debeast as a systemd user service (`pikpak-sampler.service`). Every second it records which processes have files under `/mnt/pikpak` open, and which service each belongs to: Stash (with the plugin, if any), the Jasna bridge, the WhisperJAV agent, or manual. Jasna's binary makes itself non-dumpable, which hides its fds even from its own user, so for a process like that, files under the mount named in its arguments (`--input`) count as open.
 - `report.py` (on debeast) pulls the NAS rows over ssh and credits each download to the processes that had the file open at that moment. Downloads under `_review/` that nobody on debeast had open came through the NAS http view, so they are jav-scout's.
 
 ```
 python3 tools/pikpak_meter/report.py --since 7d       # or 12h, or 2026-12-01
 ```
+
+## What PikPak bills
+
+PikPak's own counter (jav-scout's quota meter, `vip/v1/quantity/list`) is the only true total. It moves within ~20 s of a read. Measured 2026-12-08 against the per-file numbers here:
+
+- a sequential 500 MB read: rclone counted 535 MB, PikPak billed 577 MB (+8%);
+- 20 scattered 1 MB reads (seeks): rclone counted 713 MB, PikPak billed 1,500 MB (2.1x rclone, 75x the data used), with `--vfs-read-chunk-size 32M --buffer-size 32M`.
+
+So seek-heavy readers (Stash previews and covers, jav-scout reviews) cost PikPak about twice what this meter shows for them, and that difference never shows up per file. rclone's own `core/stats` bytes are no check either: they include server-side moves and drop when rclone prunes old transfers.
 
 ## Install
 

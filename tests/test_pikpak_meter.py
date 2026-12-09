@@ -46,6 +46,12 @@ class TrackerTest(unittest.TestCase):
         up = {"name": "x.srt", "bytes": 5000, "dstFs": "pikpak:", "group": "job/1"}
         self.assertEqual(self.t.step([dl("a.mp4", 100), up], self.old + [dict(up, started_at="u", completed_at="v")]), {})
 
+    def test_server_side_moves_ignored(self):
+        mv = dl("_review/X/y.mp4", 4_951_895_896, dstFs="pikpak:", started_at="m1", completed_at="m2")
+        to_nas = dl("_review/X/z.mp4", 300, dstFs="/storage/pool/Downloads/jav-scout/joins/X",
+                    started_at="j1", completed_at="j2")
+        self.assertEqual(self.t.step([dl("a.mp4", 100)], self.old + [mv, to_nas]), {"_review/X/z.mp4": 300})
+
     def test_read_env(self):
         with tempfile.NamedTemporaryFile("w", delete=False) as f:
             f.write("# c\nexport RCLONE_RC_USER='u'\nRCLONE_RC_PASS=\"p w\"\n")
@@ -103,6 +109,18 @@ class SamplerTest(unittest.TestCase):
         self.assertEqual(rows[0][:4], ("Scraped/a.mp4", 100.0, 101.0, 5000))
 
 
+class ScanTest(unittest.TestCase):
+    def test_args_under(self):
+        cmd = "\0".join(["/x/jasna", "--input", "/mnt/pikpak/Scraped/A B (2021)/a b.mp4", "--output=/mnt/pikpak/out.mkv",
+                          "--model", "/home/m.pt", ""])
+        orig = client_sampler._read
+        client_sampler._read = lambda path: cmd
+        try:
+            self.assertEqual(client_sampler.args_under(1, "/mnt/pikpak/"), ["Scraped/A B (2021)/a b.mp4", "out.mkv"])
+        finally:
+            client_sampler._read = orig
+
+
 class ReportTest(unittest.TestCase):
     def test_attribution(self):
         ses = report.Sessions([
@@ -124,11 +142,8 @@ class ReportTest(unittest.TestCase):
             ("Scraped/b.mp4", 7, [("whisperjav", "ffmpeg")]),
             ("_review/X/y.mp4", 3, [("jav-scout", "http view")]),
         ])
-        out = report.render(report.attribute(dls, ses, 15), [], 0, 5)
+        out = report.render(report.attribute(dls, ses, 15), 0, 5)
         self.assertIn("jav-scout", out)
-
-    def test_counter_growth_survives_restart(self):
-        self.assertEqual(report.counter_growth([{"rc_bytes": b} for b in (100, 150, 20, 50)]), 50 + 20 + 30)
 
 
 if __name__ == "__main__":

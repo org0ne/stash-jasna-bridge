@@ -85,9 +85,13 @@ class RC:
 
 
 def is_download(t: dict, remote: str) -> bool:
-    """A VFS cache download names the remote as srcFs; uploads name it as dstFs."""
+    """A VFS cache download names the remote as srcFs; uploads name it as dstFs.
+    One that names it as both is a server-side move or copy (an RC movefile:
+    jav-scout's accepts, jasna-batch's cloud archive). PikPak does that itself
+    and it costs no download quota, but rclone still lists it with its full
+    size, so it doesn't count here."""
     if "srcFs" in t:
-        return str(t["srcFs"]).startswith(remote)
+        return str(t["srcFs"]).startswith(remote) and not str(t.get("dstFs", "")).startswith(remote)
     return "dstFs" not in t            # no direction given at all: treat as a read
 
 

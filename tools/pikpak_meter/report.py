@@ -12,9 +12,11 @@ http view, which only jav-scout uses. The rest is "unattributed": something
 on the NAS itself (javinizer, the disc worker), or a read too short for the
 sampler to see.
 
-The "RC counter" line is rclone's own byte total over the same time (it also
-counts uploads); when it is much bigger than "measured downloads", transfers
-were missed.
+rclone's own byte counter (core/stats bytes) is no check on this: it also
+counts server-side moves and copies, which cost no quota, and it drops when
+rclone prunes old transfers. PikPak's own counter is the check (jav-scout's
+quota meter): it moves within about 20 s of a read and ran ~8% above rclone's
+bytes for a plain read in a 2026-12-08 test.
 """
 from __future__ import annotations
 
@@ -87,17 +89,6 @@ def attribute(downloads, sessions: Sessions, slack: float = 15):
     return out
 
 
-def counter_growth(totals) -> int:
-    """Growth of rclone's running byte counter; a restart starts it from 0."""
-    grow, prev = 0, None
-    for t in totals:
-        b = t["rc_bytes"]
-        if prev is not None:
-            grow += b - prev if b >= prev else b
-        prev = b
-    return grow
-
-
 def load_nas(host: str, meter: str, since: float) -> tuple[list, list]:
     cmd = ["ssh", "-o", "BatchMode=yes", host, f"python3 {meter} export --since {since:.0f}"]
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -116,11 +107,11 @@ def load_sessions(path: str, since: float) -> Sessions:
     return Sessions(rows.fetchall())
 
 
-def render(attr, totals, since: float, top: int) -> str:
+def render(attr, since: float, top: int) -> str:
     lines = []
     measured = sum(b for _, _, b, _ in attr)
     lines.append(f"since {datetime.datetime.fromtimestamp(since):%Y-%m-%d %H:%M}: "
-                 f"measured downloads {measured / GB:.1f} GB, RC counter {counter_growth(totals) / GB:.1f} GB")
+                 f"measured downloads {measured / GB:.1f} GB")
     by_owner: dict[tuple, float] = collections.Counter()
     by_day: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     by_file: dict[str, list] = {}
@@ -158,8 +149,8 @@ def main(argv=None) -> None:
     p.add_argument("--top", type=int, default=15)
     args = p.parse_args(argv)
     since = parse_since(args.since)
-    dls, tots = load_nas(args.host, args.meter, since)
-    print(render(attribute(dls, load_sessions(args.db, since), args.slack), tots, since, args.top))
+    dls, _ = load_nas(args.host, args.meter, since)
+    print(render(attribute(dls, load_sessions(args.db, since), args.slack), since, args.top))
 
 
 if __name__ == "__main__":

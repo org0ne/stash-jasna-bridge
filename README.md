@@ -309,6 +309,31 @@ optional `[[paths.map]]` rewrites.
   and `progress.updated` is the log's last write, not the last poll, so the
   `/queue` page shows "no output for ..." once a job has been quiet for
   5 minutes.
+- **Staging cloud sources (0.7.0).** PikPak bills every byte it sends,
+  including what the NAS's rclone mount asks for and then drops. On
+  2026-12-09 a Jasna job reading an uncached source through the mount cost
+  5-14 % over the file's size, and one whose source Stash's previews had
+  left cached in pieces cost 5-9 GB more; a whole-file copy through the
+  mount's RC cost exactly the file's size. So with `batch.stage_dir` set, a
+  job whose source is under `stage_mount`'s folder is copied first
+  (`operations/copyfile`, an RC job, into `<stage_dir>/<job id>/`) and
+  Jasna reads the copy; the job's `source` stays the cloud path, so the
+  plugin sees no change, and a manual `.lut.json` beside the source goes
+  along. The stager copies one file at a time, for the next
+  `stage_ahead` + 1 queued cloud jobs, so the next source is usually ready
+  when the GPU frees. A job waits for its copy (the queue keeps its
+  order); before each copy the stager asks `budget_url` (jav-scout's
+  `GET /api/pikpak/budget`), and while PikPak's downloads run ahead of the
+  month's pace, or less quota is left than the file, no copy starts and
+  the worker runs the first queued job that needs none. A failed copy is
+  tried again 10 minutes later, and the job fails after 3. The copy is
+  deleted when its job is done or cancelled, and `stage_keep_failed_h`
+  (24) after a failure (a Retry within that time reuses it). `GET /jobs`
+  shows each job's `stage` (`waiting`, `copying` with bytes, `ready`,
+  `held` or `error` with `why`), the `/queue` page says so under the job,
+  and `/health`'s batch snapshot carries the last budget reading. While a
+  copy runs, `<scratch_dir>/staging.json` names it, so the PikPak meter's
+  sampler credits the download to the bridge.
 - **Queue order.** Jobs run lowest `rank` first; a job's rank is its
   submission time until `POST /jobs/{id}/move` (the `/queue` page's
   drag) renumbers the queued jobs 0, 1, 2 ..., so later submissions still

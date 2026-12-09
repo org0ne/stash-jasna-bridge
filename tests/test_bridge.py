@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -28,6 +29,7 @@ from jasna_bridge.playlist import retime  # noqa: E402
 from jasna_bridge.server import serve  # noqa: E402
 from jasna_bridge.sessions import SessionManager  # noqa: E402
 from jasna_bridge.stash import StashClient  # noqa: E402
+from jasna_bridge import staging  # noqa: E402
 from tests import fake_jasna, fake_stash  # noqa: E402
 
 FAKE_JASNA_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_jasna.py")
@@ -2087,6 +2089,234 @@ class Batch(unittest.TestCase):
         self.assertEqual(again.jobs[job_id].state, "failed")
         self.assertIn("giving up", again.jobs[job_id].error)
         self.h.jobs = None  # already shut down
+
+
+class FakeCopier:
+    """Stands in for the rclone RC copy (staging.RcCopier): copies from a
+    local folder after a short delay; `fail` copies fail first."""
+
+    def __init__(self, root, delay=0.3, fail=0):
+        self.root, self.delay, self.fail = root, delay, fail
+        self.jobs, self.started, self.stopped = {}, [], []
+        self.n = 0
+
+    def start(self, remote_path, dst_dir, dst_name):
+        self.n += 1
+        h = self.n
+        self.started.append(remote_path)
+        self.jobs[h] = {"finished": False, "success": False, "error": "", "bytes": 0}
+
+        def run():
+            time.sleep(self.delay)
+            if self.fail:
+                self.fail -= 1
+                self.jobs[h] = {"finished": True, "success": False, "error": "boom", "bytes": 0}
+                return
+            dst = os.path.join(dst_dir, dst_name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(os.path.join(self.root, remote_path), dst)
+            self.jobs[h] = {"finished": True, "success": True, "error": "", "bytes": os.path.getsize(dst)}
+        threading.Thread(target=run, daemon=True).start()
+        return h
+
+    def poll(self, h):
+        return dict(self.jobs[h])
+
+    def stop(self, h):
+        self.stopped.append(h)
+
+
+class FakeBudget:
+    def __init__(self):
+        self.value = {"known": True, "pace_held": False, "left": 10**13}
+        self.error = None
+
+    def state(self):
+        return self.value
+
+    def cached(self):
+        return self.value
+
+
+class Staging(unittest.TestCase):
+    """0.7.0: a cloud source is copied to the NAS first, and Jasna reads the copy."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bridge-stage-")
+        self.cloud = os.path.join(self.tmp, "cloud")
+        self.src_dir = os.path.join(self.cloud, "Scraped", "CODE-1 Name - Title (2020)")
+        os.makedirs(self.src_dir)
+        self.src = os.path.join(self.src_dir, "CODE-1.mp4")
+        with open(self.src, "wb") as fh:
+            fh.write(b"mosaic")
+        with open(os.path.join(self.src_dir, "CODE-1.lut.json"), "w") as fh:
+            fh.write('{"blend": 0.5, "manual": true}')
+        self.local = os.path.join(self.tmp, "pool", "CODE-2.mp4")
+        os.makedirs(os.path.dirname(self.local))
+        with open(self.local, "wb") as fh:
+            fh.write(b"local")
+        self.out_root = os.path.join(self.tmp, "out")
+        os.makedirs(self.out_root)
+        self.stage_dir = os.path.join(self.tmp, "staging")
+        fake_stash.SCENES["9"] = [self.src]
+        fake_stash.SCENES["10"] = [self.local]
+        self.h = BridgeHarness(managed=True, overrides={
+            "batch": {"enabled": True, "scratch_dir": os.path.join(self.tmp, "scratch"), "grace_s": 0,
+                      "min_free_gb": 0, "output_roots": [self.out_root], "stage_dir": self.stage_dir,
+                      "stage_mount": f"{self.cloud} = fake:", "stage_rc_url": "http://127.0.0.1:9"},
+            "session": {"heartbeat_idle_s": 5, "stream_linger_s": 0.3, "reaper_interval_s": 0.1},
+        })
+        st = self.h.jobs.stager
+        self.copier, self.budget = FakeCopier(self.cloud), FakeBudget()
+        st.copier, st.budget, st.POLL_S = self.copier, self.budget, 0.1
+
+    def tearDown(self):
+        self.h.close()
+        fake_stash.SCENES.pop("9", None); fake_stash.SCENES.pop("10", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def submit(self, scene="9", flags=("--fake-delay", "0.2")):
+        src, name = (self.src, "CODE-1") if scene == "9" else (self.local, "CODE-2")
+        body = {"scene_id": scene, "file_path": src, "preset": "LTX", "flags": list(flags),
+                "output_path": os.path.join(self.out_root, f"{name} [LTX]", f"{name}_LTX_jasna.mp4")}
+        st, body, _ = self.h.call("POST", "/jobs", body)
+        self.assertEqual(st, 201, body)
+        return body["job"]["id"]
+
+    def job(self, job_id):
+        return self.h.call("GET", f"/jobs/{job_id}")[1]["job"]
+
+    def wait(self, job_id, states, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            j = self.job(job_id)
+            if j["state"] in states:
+                return j
+            time.sleep(0.1)
+        self.fail(f"job {job_id} did not reach {states}: {j['state']} {j.get('stage')} {j['error']}")
+
+    def test_cloud_source_is_copied_and_jasna_reads_the_copy(self):
+        jid = self.submit()
+        j = self.wait(jid, {"done", "failed"})
+        self.assertEqual(j["state"], "done", j["error"])
+        staged = j["command"][j["command"].index("--input") + 1]
+        self.assertEqual(staged, os.path.join(self.stage_dir, jid, "CODE-1.mp4"))
+        self.assertEqual(self.copier.started, ["Scraped/CODE-1 Name - Title (2020)/CODE-1.mp4"])
+        self.assertTrue(any(n.startswith("read from a copy staged on the NAS") for n in j["notes"]), j["notes"])
+        self.assertEqual(j["stash_source"], self.src)   # the plugin still sees the cloud path
+        self.assertFalse(os.path.exists(os.path.join(self.stage_dir, jid)))   # deleted once done
+        self.assertEqual(j["staged"], "")
+
+    def test_lut_sidecar_travels_with_the_copy(self):
+        self.copier.delay = 0.1
+        self.h.jobs.pause()
+        jid = self.submit()
+        deadline = time.time() + 10
+        while time.time() < deadline and (self.job(jid).get("stage") or {}).get("state") != "ready":
+            time.sleep(0.1)
+        self.assertTrue(os.path.isfile(os.path.join(self.stage_dir, jid, "CODE-1.lut.json")))
+        self.h.jobs.resume()
+        self.assertEqual(self.wait(jid, {"done", "failed"})["state"], "done")
+
+    def test_budget_holds_cloud_copies_and_local_jobs_run_meanwhile(self):
+        self.budget.value = {"known": True, "pace_held": True, "pace_why": "ahead of the month's pace", "left": 10**13}
+        cloud = self.submit()
+        local = self.submit(scene="10")
+        self.assertEqual(self.wait(local, {"done", "failed"})["state"], "done")
+        j = self.job(cloud)
+        self.assertEqual(j["state"], "queued")
+        self.assertEqual(j["stage"]["state"], "held")
+        self.assertIn("pace", j["stage"]["why"])
+        self.assertEqual(self.copier.started, [])
+        self.budget.value = {"known": True, "pace_held": False, "left": 10**13}
+        self.assertEqual(self.wait(cloud, {"done", "failed"})["state"], "done")
+        self.assertEqual(len(self.copier.started), 1)
+
+    def test_too_little_quota_left_holds_the_copy(self):
+        self.budget.value = {"known": True, "pace_held": False, "left": 3}
+        jid = self.submit()
+        deadline = time.time() + 5
+        while time.time() < deadline and not (self.job(jid).get("stage") or {}).get("state"):
+            time.sleep(0.1)
+        self.assertEqual(self.job(jid)["stage"]["state"], "held")
+        self.assertIn("left this month", self.job(jid)["stage"]["why"])
+
+    def test_unreadable_budget_holds_nothing(self):
+        self.assertIsNone(staging.held_for(None, 10**10))
+        self.assertIsNone(staging.held_for({"known": False}, 10**10))
+
+    def test_failed_copies_are_retried_then_fail_the_job(self):
+        self.copier.fail, self.copier.delay = 5, 0.05
+        with unittest.mock.patch.object(staging, "RETRY_S", 0):
+            jid = self.submit()
+            j = self.wait(jid, {"failed", "done"})
+        self.assertEqual(j["state"], "failed")
+        self.assertIn("could not copy the source", j["error"])
+        self.assertEqual(len(self.copier.started), staging.MAX_TRIES)
+
+    def test_a_failed_copy_is_retried_and_the_job_runs(self):
+        self.copier.fail, self.copier.delay = 1, 0.05
+        with unittest.mock.patch.object(staging, "RETRY_S", 0):
+            jid = self.submit()
+            self.assertEqual(self.wait(jid, {"failed", "done"})["state"], "done")
+        self.assertEqual(len(self.copier.started), 2)
+
+    def test_failed_job_keeps_its_copy_for_a_retry(self):
+        jid = self.submit(flags=("--fake-delay", "0.1", "--fake-fail", "3"))
+        self.assertEqual(self.wait(jid, {"failed", "done"})["state"], "failed")
+        self.assertTrue(os.path.isfile(os.path.join(self.stage_dir, jid, "CODE-1.mp4")))
+        # the retry runs from the same copy, with the failing flag gone
+        with self.h.jobs.lock:
+            self.h.jobs.jobs[jid].flags = ["--fake-delay", "0.1"]
+        st, body, _ = self.h.call("POST", f"/jobs/{jid}/retry")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.wait(jid, {"failed", "done"})["state"], "done")
+        self.assertEqual(len(self.copier.started), 1)
+
+    def test_cancel_while_queued_deletes_the_copy(self):
+        self.h.jobs.pause()
+        self.copier.delay = 0.05
+        jid = self.submit()
+        path = os.path.join(self.stage_dir, jid, "CODE-1.mp4")
+        deadline = time.time() + 10
+        while time.time() < deadline and not os.path.isfile(path):
+            time.sleep(0.05)
+        while time.time() < deadline and (self.job(jid).get("stage") or {}).get("state") != "ready":
+            time.sleep(0.05)
+        st, body, _ = self.h.call("DELETE", f"/jobs/{jid}")
+        self.assertEqual(st, 200, body)
+        self.assertFalse(os.path.exists(os.path.join(self.stage_dir, jid)))
+
+    def test_sweep_removes_orphans_only(self):
+        orphan = os.path.join(self.stage_dir, "0123456789ab")
+        other = os.path.join(self.stage_dir, "keep-me")
+        os.makedirs(orphan); os.makedirs(other)
+        self.h.jobs.stager.sweep()
+        self.assertFalse(os.path.exists(orphan))
+        self.assertTrue(os.path.exists(other))
+
+    def test_status_file_names_the_copy_in_progress(self):
+        self.h.jobs.pause()
+        self.copier.delay = 1.5
+        jid = self.submit()
+        status = os.path.join(self.h.jobs.scratch_dir, "staging.json")
+        deadline = time.time() + 5
+        seen = None
+        while time.time() < deadline:
+            try:
+                with open(status) as fh:
+                    seen = json.load(fh)
+            except (OSError, ValueError):
+                seen = None
+            if seen and seen["copying"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(seen["copying"][0]["path"], "Scraped/CODE-1 Name - Title (2020)/CODE-1.mp4")
+        self.assertEqual(seen["copying"][0]["job"], jid)
+
+    def test_parse_mount(self):
+        self.assertEqual(staging.parse_mount("/mnt/pikpak = pikpak:"), ("/mnt/pikpak/", "pikpak:"))
+        self.assertIsNone(staging.parse_mount("pikpak:"))
 
 
 class GpuProbe(unittest.TestCase):

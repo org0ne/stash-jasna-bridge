@@ -3,7 +3,9 @@ and the report's attribution.
 Run: python3 -m unittest -v tests.test_pikpak_meter"""
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -107,6 +109,26 @@ class SamplerTest(unittest.TestCase):
         rows = db.execute("SELECT path, start, last, pos_max, owner FROM sessions").fetchall()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][:4], ("Scraped/a.mp4", 100.0, 101.0, 5000))
+
+    def test_bridge_staging_copy_is_a_bridge_session(self):
+        d = tempfile.mkdtemp()
+        try:
+            status = os.path.join(d, "staging.json")
+            with open(status, "w") as fh:
+                json.dump({"copying": [{"path": "Scraped/B (2021)/b.mp4", "since": 1.0, "job": "0123456789ab"}]}, fh)
+            seen = client_sampler.staged(status)
+            self.assertEqual(seen, {(0, "Scraped/B (2021)/b.mp4"): 0})
+            self.assertEqual(client_sampler.staged(os.path.join(d, "missing.json")), {})
+            db = sqlite3.connect(":memory:")
+            db.executescript(client_sampler.SCHEMA)
+            s = client_sampler.Sampler(db, "/mnt/pikpak/")
+            s.tick(100.0, seen)
+            s.tick(160.0, seen)
+            s.tick(161.0, {})
+            rows = db.execute("SELECT path, start, last, owner, detail FROM sessions").fetchall()
+            self.assertEqual(rows, [("Scraped/B (2021)/b.mp4", 100.0, 160.0, "jasna-bridge", "staged copy")])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 class ScanTest(unittest.TestCase):

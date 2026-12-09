@@ -45,6 +45,7 @@
   .title { font-weight: 600; overflow-wrap: anywhere; }
   .title a { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--muted); }
   .sub { grid-column: 2 / 4; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .sub.warn-text { color: var(--warn); }
   .sub b { color: var(--text); font-weight: 600; }
   .sub a.orig { color: var(--muted); text-decoration: none; border-bottom: 1px dotted var(--muted); }
   .err { grid-column: 2 / 4; color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
@@ -283,6 +284,19 @@
       <span class="sub prog">${esc(bits.join(" · "))}${quiet}</span>`;
   }
 
+  // 0.7.0: a cloud source is copied to the NAS before its job (staging.py)
+  function stageLine(j) {
+    const s = j.stage;
+    if (j.state !== "queued" || !s || !s.state) return "";
+    const gb = (b) => fmtGB(b || 0);
+    if (s.state === "ready") return `<span class="sub">source staged on the NAS</span>`;
+    if (s.state === "copying") return `<span class="sub">copying the source from PikPak${s.total ? `: ${gb(s.bytes)} of ${gb(s.total)}` : ""}</span>`;
+    if (s.state === "waiting") return `<span class="sub">source copied from PikPak when its turn nears</span>`;
+    if (s.state === "held") return `<span class="sub warn-text">not copied yet: ${esc(s.why || "")}; jobs with local sources run meanwhile</span>`;
+    if (s.state === "error") return `<span class="err">${esc(s.why || "copy failed")}; tried again ${fmtTime(s.retry_at)}</span>`;
+    return "";
+  }
+
   function renderJob(node, j, pos, grip) {
     const st = j.state;
     const when = st === "running" ? `started ${fmtTime(j.started)} · running ${fmtDur(j.running_s)}`
@@ -307,6 +321,7 @@
       ${action}
       <span class="sub"><b>${esc(j.preset)}</b> · ${esc(base(j))}${duration(j) ? " · " + fmtClock(duration(j)) : ""}${height(j) ? ` · ${height(j)}p` : ""} · ${esc(when)}${st === "done" && !j.ingested ? " · waiting for Stash to ingest" : ""}${esc(head)}${originalLink(j)}</span>
       ${j.error ? `<span class="err">${esc(j.error)}</span>` : ""}
+      ${stageLine(j)}
       ${st === "running" ? progressBar(j) : ""}
     </div></div>`;
   }
@@ -381,6 +396,9 @@
     if (health.version) meta.push(`bridge ${health.version}`);
     if (info.jasna_version) meta.push(`Jasna ${info.jasna_version}`);
     if (b.scratch_free_gb != null) meta.push(`${Math.round(b.scratch_free_gb)} GB scratch free`);
+    const sg = b.staging;
+    if (sg && sg.budget && sg.budget.known && sg.budget.allowance_per_day != null)
+      meta.push(`PikPak ${fmtGB(sg.budget.used_day || 0)} of ${fmtGB(sg.budget.allowance_per_day)} a day${sg.budget.pace_held ? " · copies held" : ""}`);
     if (b.paused && b.paused_since) meta.push(`paused since ${fmtTime(b.paused_since)}`);
     if (b.paused && b.gpu_fault) meta.push(`${b.gpu_fault.detail}; reboot the host, then Resume`);
     if (live && b.paused) meta.push(live);

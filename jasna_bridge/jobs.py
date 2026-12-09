@@ -12,6 +12,11 @@ POST /session answers 409 {"reason": "batch"}.
 Jobs are persisted to a JSON file after every change, so a bridge restart
 keeps the queue; a job that was running at the restart is re-queued (its
 partial output is discarded) up to `batch.max_attempts` times.
+
+A source in the cloud (under the rclone mount) is first copied whole to a
+staging folder on the NAS, and Jasna reads the copy (staging.py, 0.7.0).
+While no copy can be made (PikPak's budget, a failed copy), the worker runs
+the first queued job that needs none.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ from .config import validate_custom_preset
 from .stash import StashError
 from . import audio as audio_fix
 from . import gpucheck
+from .staging import Stager
 
 log = logging.getLogger("bridge.jobs")
 
@@ -85,6 +91,8 @@ class Job:
     # "updated" is when the log was last written, not when it was last read
     progress: dict | None = None
     output_at: float | None = None   # the job log's last write while running (stall detection)
+    staged: str = ""         # 0.7.0: the complete copy of a cloud source Jasna reads (staging.py)
+    stage: dict | None = None   # 0.7.0: its copy's state: {"state": waiting|copying|ready|held|error, "why", ...}
 
     def __post_init__(self):
         if self.rank is None:
@@ -131,6 +139,7 @@ class JobQueue:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._worker = threading.Thread(target=self._loop, name="batch", daemon=True)
+        self.stager = Stager(cfg, self)
         self.stats = {"submitted": 0, "completed": 0, "failed": 0, "cancelled": 0, "notify_failures": 0}
 
     # ----- lifecycle -----
@@ -140,12 +149,14 @@ class JobQueue:
         for job, pid in self._adopt:
             threading.Thread(target=self._adopt_running, args=(job, pid), name=f"adopt-{job.id}", daemon=True).start()
         self._worker.start()
+        self.stager.start()
         log.info("batch queue on (%d queued, %d adopted), scratch %s", len(self.queued()), len(self._adopt),
                  self.scratch_dir)
 
     def shutdown(self) -> None:
         self._stop.set()
         self._wake.set()
+        self.stager.shutdown()
         with self.lock:
             job, proc = self.current, self.proc
         if proc is not None and proc.poll() is None:
@@ -252,6 +263,7 @@ class JobQueue:
                 "scratch_free_gb": _free_gb(self.scratch_dir),
                 "wrapper": bool(self.cfg.batch_wrapper),
                 "stats": dict(self.stats),
+                "staging": self.stager.snapshot() if self.stager.enabled else None,
             }
 
     # ----- commands -----
@@ -301,13 +313,6 @@ class JobQueue:
             job = self.jobs.get(job_id)
             if job is None:
                 raise JobError("no such job", 404)
-            if job.state == "queued":
-                job.state, job.finished = "cancelled", time.time()
-                self.stats["cancelled"] += 1
-                self._save()
-                log.info("job %s: cancelled while queued", job.id)
-                self._notify(job, "cancelled")
-                return job
             if job.state == "running":
                 self._cancel_requested.add(job.id)
                 proc = self.proc
@@ -315,7 +320,16 @@ class JobQueue:
                     log.info("job %s: cancel requested, killing Jasna", job.id)
                     self._kill(proc)
                 return job
-            raise JobError(f"job is already {job.state}", 409)
+            if job.state != "queued":
+                raise JobError(f"job is already {job.state}", 409)
+            job.state, job.finished = "cancelled", time.time()
+            self.stats["cancelled"] += 1
+        if self.stager.active is not job:   # a copy in progress is stopped and dropped by the stager
+            self.stager.release(job)
+        self._save()
+        log.info("job %s: cancelled while queued", job.id)
+        self._notify(job, "cancelled")
+        return job
 
     def retry(self, job_id: str) -> Job:
         """Put a failed job back on the queue, at the end, as a fresh run:
@@ -340,6 +354,8 @@ class JobQueue:
             job.state, job.started, job.finished, job.duration_s = "queued", None, None, None
             job.exit_code, job.error, job.progress, job.pid, job.head = None, "", None, None, False
             job.attempts, job.ingested, job.output_bytes, job.audio_result = 0, False, None, None
+            if not self.stager.ready(job):
+                job.staged, job.stage = "", None   # copied again when its turn nears
             job.rank = time.time()   # the end of the queue, like a new submission
             job.created = job.rank
         self._discard_scratch(job)
@@ -543,8 +559,7 @@ class JobQueue:
         while not self._stop.is_set():
             job = None
             if not self.paused:
-                queued = self.queued()   # head-of-queue jobs first, then by submission
-                job = queued[0] if queued else None
+                job = self._pick(self.queued())   # head-of-queue jobs first, then by submission
             if job is None or not self._acquire_gpu(job):
                 self._wake.wait(self.POLL_S)
                 self._wake.clear()
@@ -558,6 +573,18 @@ class JobQueue:
                 self._finish(job, "failed", f"bridge error: {err}")
             finally:
                 self.sessions.batch_release()
+
+    def _pick(self, queued: list[Job]) -> Job | None:
+        """The job to run next: the first queued one, unless its source is
+        still being copied to the NAS (then wait, keeping the queue's order)
+        or can't be copied for now (PikPak's budget, a failed copy: then the
+        first job after it that needs no copy, or whose copy is ready)."""
+        for job in queued:
+            if not self.stager.needs(job) or self.stager.ready(job):
+                return job
+            if not self.stager.blocked(job):
+                return None
+        return None
 
     def _acquire_gpu(self, job: Job) -> bool:
         return self.sessions.batch_acquire(job.brief(), self.cfg.batch_grace_s)
@@ -585,9 +612,10 @@ class JobQueue:
         out_tmp = os.path.join(self.scratch_dir, f"{job.id}{OUTPUT_EXT}")
         work = os.path.join(self.scratch_dir, f"work-{job.id}")
         job.log_file = os.path.join(self.log_dir, f"{job.id}.log")
-        flags = self._jasna_flags(job, [*cfg.jasna_common_flags, *cfg.batch_common_flags, *job.flags])
+        source = self.stager.input_for(job)   # the staged copy of a cloud source (0.7.0)
+        flags = self._jasna_flags(job, [*cfg.jasna_common_flags, *cfg.batch_common_flags, *job.flags], source)
         cmd = [*shlex.split(cfg.batch_wrapper), cfg.jasna_binary,
-               "--input", job.source, "--output", out_tmp, "--working-directory", work,
+               "--input", source, "--output", out_tmp, "--working-directory", work,
                *([] if cfg.batch_progress else ["--no-progress"]), *flags]
         with self.lock:
             job.state, job.started, job.attempts, job.head = "running", time.time(), job.attempts + 1, False
@@ -704,7 +732,7 @@ class JobQueue:
     # LTX) and rejects the bare flag: "expected one argument".
     RETARGET_VALUE_SINCE = (0, 13, 0)
 
-    def _jasna_flags(self, job: Job, flags: list[str]) -> list[str]:
+    def _jasna_flags(self, job: Job, flags: list[str], source: str | None = None) -> list[str]:
         """The job's flags with --retarget-high-fps fitted to the Jasna about
         to run. Up to 0.12 it is a bare switch; from 0.13 it takes a value,
         so a bare one (presets, jobs queued before the upgrade) becomes "on".
@@ -741,13 +769,14 @@ class JobQueue:
 
         # 0.12 halves only with the switch; 0.13 also by default ("auto")
         halves = setting in ("on", "auto") or (takes_value and setting is None)
-        if not halves or not os.path.isfile(job.source):
+        source = source or job.source
+        if not halves or not os.path.isfile(source):
             return with_setting(setting)
         _, ffprobe = audio_fix.find_tools(self.cfg.batch_ffmpeg)
         if not ffprobe:
             return with_setting(setting)
         try:
-            wrong = audio_fix.mislabelled_high_rate(job.source, ffprobe)
+            wrong = audio_fix.mislabelled_high_rate(source, ffprobe)
         except audio_fix.AudioError as err:
             log.warning("job %s: source frame rate not checked: %s", job.id, err)
             return with_setting(setting)
@@ -774,7 +803,7 @@ class JobQueue:
                 log.warning("job %s: ffmpeg/ffprobe not found; audio not converted to %s", job.id, job.audio)
             return
         try:
-            sd_untagged = audio_fix.untagged_sd(job.source, ffprobe)
+            sd_untagged = audio_fix.untagged_sd(self.stager.input_for(job), ffprobe)
         except audio_fix.AudioError as err:
             log.warning("job %s: source colour not checked: %s", job.id, err)
             sd_untagged = False
@@ -993,6 +1022,8 @@ class JobQueue:
                 self.current = None
             key = {"done": "completed", "failed": "failed", "cancelled": "cancelled"}[state]
             self.stats[key] += 1
+        if state in ("done", "cancelled"):
+            self.stager.release(job)   # a failed job's copy waits for a Retry (staging.py sweep)
         self._save()
         if state == "done":
             log.info("job %s: done in %.0fs, %s (%.2f GB)", job.id, job.duration_s or 0, job.output,

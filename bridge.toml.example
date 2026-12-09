@@ -105,3 +105,15 @@ gpu_check_timeout_s = 30
 stall_min = 30              # a running job whose log has had no new output for this long is killed and
                             #   failed (2026-11-28: a wedged GPU left an LTX job hung for 3 h); the queue is
                             #   paused too if Jasna will not die or the GPU probe then fails. 0 = never
+# Staging cloud sources (0.7.0): a job whose source is under stage_mount's folder is first copied
+# whole to stage_dir through the rclone mount's RC, and Jasna reads the copy. PikPak bills every byte it
+# sends: a whole-file copy costs the file's size, reading through the mount up to several times that.
+#stage_dir = "/storage/pool/Downloads/jasna-staging"   # as the bridge sees it; blank = no staging
+#stage_dir_nas = ""          # the same folder as the NAS's rclone sees it (blank: the same path)
+#stage_mount = "/mnt/pikpak = pikpak:"   # where the bridge sees the remote = its name on the RC
+#stage_rc_url = "http://192.168.11.102:5572"
+#stage_rc_credentials = "~/.config/jasna-batch/rclone-rc.env"   # RCLONE_RC_USER / RCLONE_RC_PASS
+#stage_ahead = 1             # copies kept ready beyond the next job's
+#stage_keep_failed_h = 24    # a failed job's copy is kept this long for a Retry
+#budget_url = "http://192.168.11.232:8790/api/pikpak/budget"   # jav-scout: copies wait while PikPak
+                            #   downloads run ahead of the month's pace; local-source jobs run meanwhile

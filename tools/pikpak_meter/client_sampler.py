@@ -24,6 +24,11 @@ needs "Authorization: Bearer <token>", read from --token-file):
                                 the sessions open at any time in that window
   GET /health                   {ok, open}
 
+The Jasna bridge (0.7.0) copies a PikPak source whole to the NAS before its
+job, through the mount's RC: no process here holds that file. While a copy
+runs, the bridge names it in its staging.json (--staging-file), and that is
+recorded as a session of the bridge's ("jasna-bridge", detail "staged copy").
+
 Runs as the user who owns the readers (it can only see its own processes'
 fds). Python stdlib only.
 """
@@ -210,6 +215,22 @@ def scan(root: str) -> dict[tuple[int, str], int]:
     return out
 
 
+STAGED = ("jasna-bridge", "staged copy")
+
+
+def staged(path: str | None) -> dict[tuple[int, str], int]:
+    """{(0, path relative to root): 0} for the copies the Jasna bridge is
+    making on the NAS (its staging.json); pid 0 marks them as no process's."""
+    if not path:
+        return {}
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return {(0, c["path"]): 0 for c in data.get("copying") or [] if isinstance(c, dict) and c.get("path")}
+
+
 class Sampler:
     def __init__(self, db: sqlite3.Connection, root: str, flush_every: float = 30):
         self.db = db
@@ -224,19 +245,22 @@ class Sampler:
             s = self.open.get(key)
             if s is None:
                 pid, path = key
-                chain = ancestry(pid, cache)
-                if not chain:
-                    continue
-                owner, detail = classify(chain)
-                rc = rchar(pid)
+                if pid == 0:                     # a copy the Jasna bridge makes on the NAS (staged())
+                    (owner, detail), cmd, rc = STAGED, "rclone copyfile (Jasna bridge staging)", None
+                else:
+                    chain = ancestry(pid, cache)
+                    if not chain:
+                        continue
+                    owner, detail = classify(chain)
+                    cmd, rc = chain[0][1][:500], rchar(pid)
                 cur = self.db.execute(
                     "INSERT INTO sessions (pid, path, start, last, owner, detail, cmd, pos_max, rchar_start, rchar_last)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)", (pid, path, now, now, owner, detail, chain[0][1][:500], pos, rc, rc))
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)", (pid, path, now, now, owner, detail, cmd, pos, rc, rc))
                 self.open[key] = {"id": cur.lastrowid, "last": now, "pos": pos, "rchar": rc}
             else:
                 s["last"] = now
                 s["pos"] = max(s["pos"], pos)
-                s["rchar"] = rchar(key[0]) or s["rchar"]
+                s["rchar"] = (rchar(key[0]) if key[0] else None) or s["rchar"]
         for key in [k for k in self.open if k not in seen]:
             self._save(self.open.pop(key))
         if now >= self.next_flush:
@@ -310,7 +334,10 @@ def main(argv=None) -> None:
     p.add_argument("--interval", type=float, default=1.0)
     p.add_argument("--serve", help="HOST:PORT to answer jav-scout on, e.g. 0.0.0.0:8793")
     p.add_argument("--token-file", default="~/.config/pikpak-meter/token")
+    p.add_argument("--staging-file", default="~/.cache/stash-jasna-bridge/batch/staging.json",
+                   help="the Jasna bridge's list of copies in progress; blank to ignore")
     args = p.parse_args(argv)
+    staging_file = os.path.expanduser(args.staging_file) if args.staging_file else None
     path = os.path.expanduser(args.db)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
@@ -331,7 +358,7 @@ def main(argv=None) -> None:
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
     while not stop:
         t0 = time.time()
-        sampler.tick(t0, scan(sampler.root))
+        sampler.tick(t0, {**scan(sampler.root), **staged(staging_file)})
         time.sleep(max(0.1, args.interval - (time.time() - t0)))
     sampler.close()
 

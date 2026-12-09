@@ -116,6 +116,17 @@ class Config:
     batch_gpu_check: bool = True     # run a small CUDA probe before every job; a GPU that fails it pauses the queue
     batch_gpu_check_timeout_s: float = 30.0   # (gpucheck.py) how long the probe may take
     batch_stall_min: float = 30.0    # a job whose log gets no output for this long is killed and failed; 0 = never
+    # Staging (0.7.0, staging.py): a job whose source is under stage_mount's
+    # folder gets a whole-file copy through the mount's rclone RC into
+    # stage_dir first, and Jasna reads that. Blank stage_dir: off.
+    batch_stage_dir: str = ""        # where the bridge sees the copies, e.g. /storage/pool/Downloads/jasna-staging
+    batch_stage_dir_nas: str = ""    # the same folder as the NAS's rclone sees it; blank: the same path
+    batch_stage_mount: str = "/mnt/pikpak = pikpak:"   # where the bridge sees the remote = the remote's name on the RC
+    batch_stage_rc_url: str = ""     # the mount's rclone RC, e.g. http://192.168.11.102:5572
+    batch_stage_rc_credentials: str = ""   # env file with RCLONE_RC_USER / RCLONE_RC_PASS
+    batch_stage_ahead: int = 1       # copies kept ready beyond the next job's
+    batch_stage_keep_failed_h: float = 24.0   # a failed job's copy is kept this long for a Retry
+    batch_budget_url: str = ""       # jav-scout's GET /api/pikpak/budget; copies wait while it says so. Blank: never
 
     # [gpu]: whole-GPU load sampled with nvidia-smi for the queue page's
     # sparkline (gpu.py). Off automatically where nvidia-smi is missing.
@@ -280,6 +291,14 @@ def from_dict(data: dict) -> Config:
     cfg.batch_gpu_check = _get(batch, "gpu_check", cfg.batch_gpu_check)
     cfg.batch_gpu_check_timeout_s = _get(batch, "gpu_check_timeout_s", cfg.batch_gpu_check_timeout_s)
     cfg.batch_stall_min = _get(batch, "stall_min", cfg.batch_stall_min)
+    cfg.batch_stage_dir = _get(batch, "stage_dir", cfg.batch_stage_dir)
+    cfg.batch_stage_dir_nas = _get(batch, "stage_dir_nas", cfg.batch_stage_dir_nas)
+    cfg.batch_stage_mount = _get(batch, "stage_mount", cfg.batch_stage_mount)
+    cfg.batch_stage_rc_url = _get(batch, "stage_rc_url", cfg.batch_stage_rc_url)
+    cfg.batch_stage_rc_credentials = _get(batch, "stage_rc_credentials", cfg.batch_stage_rc_credentials)
+    cfg.batch_stage_ahead = _get(batch, "stage_ahead", cfg.batch_stage_ahead)
+    cfg.batch_stage_keep_failed_h = _get(batch, "stage_keep_failed_h", cfg.batch_stage_keep_failed_h)
+    cfg.batch_budget_url = _get(batch, "budget_url", cfg.batch_budget_url)
     gpu = data.get("gpu", {})
     cfg.gpu_sample = _get(gpu, "sample", cfg.gpu_sample)
     cfg.gpu_sample_seconds = _get(gpu, "sample_seconds", cfg.gpu_sample_seconds)

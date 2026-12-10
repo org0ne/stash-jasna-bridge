@@ -1,0 +1,423 @@
+Jasna: checking the installation…
+
+Jasna: installation verified.
+usage: jasna [-h] [--version] [--update] [--benchmark] [--input INPUT]
+             [--output OUTPUT] [--output-pattern OUTPUT_PATTERN]
+             [--scan-output SCAN_OUTPUT]
+             [--working-directory WORKING_DIRECTORY] [--batch-size BATCH_SIZE]
+             [--device DEVICE] [--fp16 | --no-fp16]
+             [--log-level {debug,info,warning,error}] [--no-progress]
+             [--restoration-model-name {basicvsrpp,ltx-basic,ltx,ltx-4step,ltx-8step,ltx-undistilled,none}]
+             [--restoration-model-path RESTORATION_MODEL_PATH]
+             [--ltx-large-canvas | --no-ltx-large-canvas]
+             [--ltx-overlap {17,25,33,41,49}]
+             [--ltx-vae-encoder {auto,full,half,max}]
+             [--ltx-vae-decoder {auto,full,half,max}] [--ltx-seed LTX_SEED]
+             [--ltx-fast | --no-ltx-fast]
+             [--ltx-previous-models | --no-ltx-previous-models]
+             [--ltx-trial | --no-ltx-trial] [--ltx-auto-split PERCENT]
+             [--compile-basicvsrpp | --no-compile-basicvsrpp]
+             [--max-clip-size MAX_CLIP_SIZE]
+             [--temporal-overlap TEMPORAL_OVERLAP]
+             [--denoise {none,low,medium,high}]
+             [--secondary-restoration {none,unet-4x,tvai,rtx-super-res}]
+             [--image-restoration-model-name {sd-15-jav}]
+             [--sd15-steps SD15_STEPS] [--sd15-strength SD15_STRENGTH]
+             [--sd15-freeu | --no-sd15-freeu] [--sd15-seed SD15_SEED]
+             [--sd15-variants SD15_VARIANTS] [--license-code LICENSE_CODE]
+             [--online] [--activation-status] [--rtx-scale {2,4}]
+             [--rtx-quality {low,medium,high,ultra}]
+             [--rtx-denoise {none,low,medium,high,ultra}]
+             [--rtx-deblur {none,low,medium,high,ultra}]
+             [--upscale {none,rtx-super-res,span,realplksr,dlss5}]
+             [--upscale-height UPSCALE_HEIGHT]
+             [--upscale-strength UPSCALE_STRENGTH]
+             [--upscale-rtx-quality {low,medium,high,ultra}]
+             [--upscale-rtx-denoise {none,low,medium,high,ultra}]
+             [--upscale-rtx-deblur {none,low,medium,high,ultra}]
+             [--upscale-dlss5-preset {default,j,k,l,m}]
+             [--upscale-dlss5-style {default,natural,cinematic}]
+             [--upscale-dlss5-intensity UPSCALE_DLSS5_INTENSITY]
+             [--tvai-ffmpeg-path TVAI_FFMPEG_PATH] [--tvai-model TVAI_MODEL]
+             [--tvai-scale {1,2,4}] [--tvai-args TVAI_ARGS]
+             [--tvai-workers TVAI_WORKERS] [--tvai-denoise]
+             [--detection-model DETECTION_MODEL]
+             [--detection-model-path DETECTION_MODEL_PATH]
+             [--detection-score-threshold DETECTION_SCORE_THRESHOLD]
+             [--max-detection-gap MAX_DETECTION_GAP]
+             [--min-detection-duration MIN_DETECTION_DURATION]
+             [--scene-detection | --no-scene-detection]
+             [--vr-mode {auto,off,sbs,sbs-fisheye,tb}] [--stream]
+             [--stream-host STREAM_HOST] [--stream-port STREAM_PORT]
+             [--stream-segment-duration STREAM_SEGMENT_DURATION]
+             [--no-browser] [--codec {hevc,h264,av1,ffv1,prores}]
+             [--video-encoder {gpu,cpu}] [--cq CQ]
+             [--encoder-settings ENCODER_SETTINGS] [--lut LUT]
+             [--sharpen SHARPEN] [--deinterlace {off,fast,double}]
+             [--retarget-high-fps {auto,on,off}]
+             [--frame-generation {none,2x}] [--fmp4] [--segments SEGMENTS]
+             [--post-export-action {none,shutdown,command}]
+             [--post-export-command POST_EXPORT_COMMAND]
+             [--post-export-video-command POST_EXPORT_VIDEO_COMMAND]
+             [--benchmark-filter BENCHMARK_FILTER]
+             [--benchmark-video BENCHMARK_VIDEO]
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+  --update              Check for a new Jasna version now and download it. The
+                        update finishes when Jasna closes. When this version
+                        can't be updated, it shows the download page instead.
+  --benchmark           Run benchmarks instead of processing video
+  --input INPUT         Path to input video, image, or folder
+  --output OUTPUT       Path to output file, output folder when --input is a
+                        folder, or - for Y4M video on stdout
+  --output-pattern OUTPUT_PATTERN
+                        Filename template for folder input, matching the GUI
+                        pattern behavior. Use {original} for the input stem.
+                        Default: {original}_out with each input extension.
+                        Images keep their source extension; videos use the
+                        template extension when provided.
+  --scan-output SCAN_OUTPUT
+                        Only find the mosaics and write where they are to this
+                        JSON file; nothing is restored. With a folder as
+                        --input, a folder that gets one <video name>.scan.json
+                        per video.
+  --working-directory WORKING_DIRECTORY
+                        Directory for temporary files created while assembling
+                        segment output (default: the output video's directory)
+  --batch-size BATCH_SIZE
+  --device DEVICE       GPU to use, e.g. cuda:1. On NVIDIA, Jasna hides the
+                        other cards from everything it runs.
+  --fp16, --no-fp16     Use half precision. Uses less VRAM and is often
+                        faster, with no visible quality loss.
+  --log-level {debug,info,warning,error}
+                        Logging level (default: error)
+  --no-progress         Disable the progress bar.
+
+Restoration:
+  --restoration-model-name {basicvsrpp,ltx-basic,ltx,ltx-4step,ltx-8step,ltx-undistilled,none}
+                        Restoration model for video: basicvsrpp (fast), ltx-
+                        basic (Basic Quality LTX: about 1.7x faster than ltx,
+                        slightly softer), ltx (Standard Quality LTX: more
+                        detail, much slower; NVIDIA RTX or AMD Radeon RX
+                        7000/9000; recommended), ltx-4step (Good Quality: a
+                        bit more detail, about 1.5x slower than ltx),
+                        ltx-8step (High Quality: more detail, about 2.5x
+                        slower than ltx), ltx-undistilled (Top Quality:
+                        slightly better, about 5x slower than ltx) or none
+                        (restores no mosaics, only improves the whole video:
+                        use it with --frame-generation, --upscale, --lut or
+                        --sharpen). LTX doesn't support streaming; of the
+                        secondary restorations it supports only rtx-super-res,
+                        and denoise works only on the small mosaics of --ltx-
+                        auto-split. A missing LTX model is offered for
+                        download. (default: basicvsrpp)
+  --restoration-model-path RESTORATION_MODEL_PATH
+                        Restoration model file (basicvsrpp) or folder (ltx).
+                        Default: the model in model_weights/.
+  --ltx-large-canvas, --no-ltx-large-canvas
+                        ltx: restore large mosaics at 768 px instead of 512
+                        px. More detail; most videos have some, so a whole run
+                        can take up to about 3x longer; needs 9 GB of free
+                        VRAM, so 12 GB cards can use it (ignored otherwise).
+                        (default: False)
+  --ltx-overlap {17,25,33,41,49}
+                        ltx: frames shared between the chunks LTX restores.
+                        Fewer is faster when a mosaic stays on screen for more
+                        than 4 seconds; 33 is the older mode with more
+                        overlap. (default: 17)
+  --ltx-vae-encoder {auto,full,half,max}
+                        ltx: how LTX reads the video: full (sharpest,
+                        slowest), half (faster) or max (fastest, slightly
+                        softer). auto: half for ltx-basic, full for the
+                        others. (default: auto)
+  --ltx-vae-decoder {auto,full,half,max}
+                        ltx: how LTX turns its result back into video: full
+                        (sharpest, slowest), half (faster) or max (fastest,
+                        slightly softer). auto: max for ltx-basic, full for
+                        the others. (default: auto)
+  --ltx-seed LTX_SEED   ltx: noise seed. Different seeds give slightly
+                        different results. (default: 20260923)
+  --ltx-fast, --no-ltx-fast
+                        ltx: about 1.4x faster, slightly less detail. RTX
+                        50-series (Blackwell) only; needs the fast model file.
+                        (default: False)
+  --ltx-previous-models, --no-ltx-previous-models
+                        ltx, ltx-4step: use the 2-step and 4-step models from
+                        Jasna 0.12 instead of the current ones, if you prefer
+                        their look. (default: False)
+  --ltx-trial, --no-ltx-trial
+                        ltx: test the speed without the model files. Output is
+                        not restored. (default: False)
+  --ltx-auto-split PERCENT
+                        ltx: restore mosaics smaller than PERCENT of the video
+                        height with the faster BasicVSR++ and only bigger ones
+                        with LTX (10 is a good start). Each mosaic is judged
+                        by its biggest size while it is on screen. 0 restores
+                        every mosaic with LTX. --denoise applies to the small
+                        ones; secondary restoration does not. (default: 0)
+  --compile-basicvsrpp, --no-compile-basicvsrpp
+                        Prepare BasicVSR++ for your GPU: about 3x faster,
+                        almost no extra VRAM. The first run takes 15-60
+                        minutes. NVIDIA only. (default: True)
+  --max-clip-size MAX_CLIP_SIZE
+                        Frames restored together. Bigger is steadier and
+                        faster but uses more VRAM; use the biggest that fits.
+                        (default: 90)
+  --temporal-overlap TEMPORAL_OVERLAP
+                        Frames shared between neighboring clips, to hide
+                        flicker where they meet. 8-20 is a good range; must be
+                        less than half of --max-clip-size. (default: 8)
+  --denoise {none,low,medium,high}
+                        Spatial denoising strength applied to restored crops.
+                        Reduces noise artifacts. (default: none)
+
+2nd restoration:
+  --secondary-restoration {none,unet-4x,tvai,rtx-super-res}
+                        Optional second pass that makes restored areas
+                        sharper. UNet 4x works on NVIDIA and AMD and needs
+                        activation; TVAI and RTX Super Res require NVIDIA.
+                        With LTX only RTX Super Res works; it sharpens large
+                        mosaics. (default: none)
+
+SD 1.5 image restoration:
+  --image-restoration-model-name {sd-15-jav}
+                        Restoration model for still-image input (image-only).
+                        Images auto-route here; no need to set --restoration-
+                        model-name.
+  --sd15-steps SD15_STEPS
+                        More steps = more detail, but slower (default: 25)
+  --sd15-strength SD15_STRENGTH
+                        How much of the image is redrawn, up to 0.7. Higher =
+                        bigger changes (default: 0.6)
+  --sd15-freeu, --no-sd15-freeu
+                        Small extra detail boost; turn off if results look
+                        over-sharpened (default: True)
+  --sd15-seed SD15_SEED
+                        Starting number for the random result. Same seed =
+                        same result (default: 0)
+  --sd15-variants SD15_VARIANTS
+                        Save N versions (name_v1 … name_vN), each with the
+                        next seed, so you can pick the best (default: 1)
+
+Activation:
+  --license-code LICENSE_CODE
+                        Activate with your License code. On a computer with a
+                        TPM 2.0 security chip, Jasna then works offline;
+                        otherwise, and always in a Linux container or virtual
+                        machine, it checks your license online while it uses
+                        supporter models. Without --input, --stream or
+                        --benchmark, activate and exit. Instead of this option
+                        you can set the JASNA_LICENSE_CODE environment
+                        variable; Jasna uses it only on a computer that is not
+                        activated yet.
+  --online              With --license-code or JASNA_LICENSE_CODE: check the
+                        license online instead of working offline. Use it on
+                        rented or shared PCs, where an offline activation
+                        would keep one of your 3 devices.
+  --activation-status   Show whether Jasna is activated and how many of your
+                        devices are in use, then exit.
+
+RTX Super Res:
+  --rtx-scale {2,4}     RTX Super Res upscale factor for BasicVSR++; LTX
+                        always upscales 2x (default: 4)
+  --rtx-quality {low,medium,high,ultra}
+                        RTX Super Res upscale quality (default: high)
+  --rtx-denoise {none,low,medium,high,ultra}
+                        RTX Super Res denoise level, none to disable (default:
+                        medium)
+  --rtx-deblur {none,low,medium,high,ultra}
+                        RTX Super Res deblur level, none to disable (default:
+                        none)
+
+Upscale whole video:
+  --upscale {none,rtx-super-res,span,realplksr,dlss5}
+                        Upscale the whole video before saving it, so the
+                        output is bigger and sharper. span: a fast AI
+                        upscaler, works on NVIDIA and AMD (NVIDIA prepares it
+                        for each new video size once, about half a minute).
+                        realplksr: a slower AI upscaler that keeps more fine
+                        detail and cleans compression, NVIDIA and AMD. rtx-
+                        super-res: NVIDIA RTX Video Super Resolution, very
+                        fast, NVIDIA only. dlss5: NVIDIA DLSS 5, reworks
+                        lighting and surfaces while it upscales, slow, Windows
+                        with an RTX 40 or 50 GPU only (RTX 30 works but is
+                        very slow); Jasna offers to download the unofficial
+                        DLSS 5 runtime (467 MB) the first time. Restores the
+                        whole video, so it can't be combined with --segments
+                        or --stream. (default: none)
+  --upscale-height UPSCALE_HEIGHT
+                        Output height for --upscale, any even number from 480
+                        to 4320; the width keeps the aspect ratio. Videos
+                        already this tall are not upscaled. (default: 2160)
+  --upscale-strength UPSCALE_STRENGTH
+                        How much of the AI upscale to keep, 0-1. Lower mixes
+                        in a plain resize for a softer, more natural look.
+                        (default: 1.0)
+  --upscale-rtx-quality {low,medium,high,ultra}
+                        --upscale rtx-super-res: upscale quality; higher is
+                        sharper and slower. (default: high)
+  --upscale-rtx-denoise {none,low,medium,high,ultra}
+                        --upscale rtx-super-res: remove noise before
+                        upscaling, none to disable. (default: none)
+  --upscale-rtx-deblur {none,low,medium,high,ultra}
+                        --upscale rtx-super-res: remove blur before upscaling,
+                        none to disable. (default: none)
+  --upscale-dlss5-preset {default,j,k,l,m}
+                        --upscale dlss5: the DLSS upscaling model; l and m
+                        rebuild more fine texture. (default: m)
+  --upscale-dlss5-style {default,natural,cinematic}
+                        --upscale dlss5: the look of the rendered result.
+                        (default: default)
+  --upscale-dlss5-intensity UPSCALE_DLSS5_INTENSITY
+                        --upscale dlss5: how strongly DLSS 5 reworks lighting
+                        and surfaces, 0-2. (default: 1.0)
+
+Topaz Video:
+  --tvai-ffmpeg-path TVAI_FFMPEG_PATH
+                        Path to the ffmpeg.exe of Topaz Video (Windows only).
+                        (default: C:\Program Files\Topaz Labs LLC\Topaz
+                        Video\ffmpeg.exe)
+  --tvai-model TVAI_MODEL
+                        Topaz model name for tvai_up (e.g. "iris-2", "prob-4",
+                        "iris-3") (default: iris-2)
+  --tvai-scale {1,2,4}  Topaz tvai_up scale (1=no scale). Output size is
+                        256*scale (default: 4)
+  --tvai-args TVAI_ARGS
+                        Extra options for the Topaz model, for advanced users
+                        (default: preblur=0:noise=0:details=0:halo=0:blur=0:co
+                        mpression=0:estimate=8:blend=0.2:device=-
+                        2:vram=1:instances=1)
+  --tvai-workers TVAI_WORKERS
+                        Number of parallel TVAI ffmpeg workers (default: 2)
+  --tvai-denoise        Remove noise before the Topaz model runs. Cleaner, but
+                        slower and uses more VRAM.
+
+Detection:
+  --detection-model DETECTION_MODEL
+                        Detection model name. Installed models are discovered
+                        from model_weights/; rfdetr-v6 (fast), rfdetr-vr-v1
+                        (VR180) and lada-yolo-v4 are bundled with Jasna,
+                        rfdetr-v6-large (higher quality) and zelefans-vr-
+                        yolo-v2 are optional downloads (default: rfdetr-v6)
+  --detection-model-path DETECTION_MODEL_PATH
+                        Optional path to detection weights. If not set, uses
+                        "model_weights/<detection-model>": .onnx for RF-DETR
+                        on NVIDIA, .pt for RF-DETR on AMD and for YOLO.
+  --detection-score-threshold DETECTION_SCORE_THRESHOLD
+                        Detection threshold, 0-1. Lower finds more, higher
+                        finds fewer. Default: the selected model's recommended
+                        value.
+  --max-detection-gap MAX_DETECTION_GAP
+                        Fill detection dropouts up to N frames when the mosaic
+                        reappears at the same spot. 0 disables (default: 2).
+                        LTX always fills dropouts of up to 3 frames; values
+                        above 3 apply to LTX too
+  --min-detection-duration MIN_DETECTION_DURATION
+                        Drop detections shorter than N frames as false
+                        positives. 0 disables (default: 2)
+  --scene-detection, --no-scene-detection
+                        Detect hard scene cuts and end all tracked mosaic
+                        clips at the cut, so no clip spans two different
+                        shots. (default: True)
+
+VR projection:
+  --vr-mode {auto,off,sbs,sbs-fisheye,tb}
+                        VR180 video: auto turns on by itself for side-by-side
+                        and top/bottom VR videos; off treats every video as
+                        normal; sbs treats every video as side-by-side VR;
+                        sbs-fisheye is like sbs but restores every mosaic as
+                        fisheye; tb treats every video as top/bottom VR.
+                        (default: auto)
+
+Streaming:
+  --stream              Enable HLS streaming mode (no file output). Serves
+                        processed video via HTTP for playback in VLC/browser.
+  --stream-host STREAM_HOST
+                        Address the streaming server listens on. 0.0.0.0 lets
+                        other devices on your network open the player;
+                        127.0.0.1 allows only this PC (default: 0.0.0.0)
+  --stream-port STREAM_PORT
+                        HTTP port for HLS streaming server (default: 8765)
+  --stream-segment-duration STREAM_SEGMENT_DURATION
+                        HLS segment duration in seconds (default: 4.0)
+  --no-browser          Do not open a browser window when starting streaming
+                        mode.
+
+Encoding:
+  --codec {hevc,h264,av1,ffv1,prores}
+                        Offline output video codec (HLS streaming always uses
+                        H.264). ffv1 is lossless with very big files, encoded
+                        on the CPU, for .mkv or .mp4 output. prores is ProRes
+                        422 HQ for video editors, large files, encoded on the
+                        CPU, for .mov or .mkv output. Default: hevc
+  --video-encoder {gpu,cpu}
+                        gpu encodes on the graphics card and switches to the
+                        CPU when the card cannot encode the codec; cpu always
+                        encodes on the CPU (x264, x265, SVT-AV1): slower,
+                        works everywhere. With cpu, --segments re-encodes the
+                        whole video. (default: gpu)
+  --cq CQ               Video quality (CQ). Lower is better quality and bigger
+                        files. NVIDIA defaults: H.264 25, HEVC 28, AV1 35; AMD
+                        defaults: H.264 24, HEVC 25, AV1 16; CPU encoder
+                        (CRF): H.264 20, HEVC 22, AV1 30.
+  --encoder-settings ENCODER_SETTINGS
+                        Advanced encoder settings, as a JSON object or comma-
+                        separated key=value pairs (e.g. {"rc-lookahead":32} or
+                        rc-lookahead=32,bf=4)
+  --lut LUT             Path to a .cube color LUT (1D or 3D) applied on GPU
+                        before encoding.
+  --sharpen SHARPEN     Sharpen the picture on GPU before encoding, from 0
+                        (off) to 1 (strongest). Matches the ffmpeg cas filter.
+  --deinterlace {off,fast,double}
+                        Remove the comb lines of interlaced video (old TV,
+                        camcorder and DVD recordings) while reading it. Only
+                        interlaced videos are changed. Use fast to turn it on;
+                        double also makes a frame of each field, for smoother
+                        motion at twice the frame rate, and takes about twice
+                        as long. Interlaced videos cannot be restored in parts
+                        with --segments. (default: off)
+  --retarget-high-fps {auto,on,off}
+                        Restore 60 fps video at 30 fps (59.94 at 29.97) by
+                        keeping every second frame, which takes about half as
+                        long. Other rates are unchanged. auto: only with LTX;
+                        on: every model; off: keep the full rate. With
+                        --segments, auto keeps the full rate and on is not
+                        allowed. Not with --stream. (default: auto)
+  --frame-generation {none,2x}
+                        2x: double the frame rate with NVIDIA RTX Video Frame
+                        Generation for smoother motion. Needs an RTX 40-series
+                        or newer GPU. Audio and length stay the same. Restores
+                        the whole video, so it can't be combined with
+                        --segments or --stream. When 60 FPS is reduced to 30
+                        FPS (--retarget-high-fps), it is doubled back to 60.
+                        (default: none)
+  --fmp4                Write .mp4/.mov output as fragmented MP4, so the file
+                        can be played while processing runs and stays playable
+                        after an interruption. Not available with --stream or
+                        --segments.
+  --segments SEGMENTS   Restore only selected ranges and smart-render the
+                        rest, for example 10-25,01:10-01:30. Output codec must
+                        match the H.264, HEVC, or AV1 input.
+
+Post-export action:
+  --post-export-action {none,shutdown,command}
+                        What to do after all videos finish: none; shutdown
+                        powers off the PC right away (no countdown); command
+                        runs --post-export-command. (default: none)
+  --post-export-command POST_EXPORT_COMMAND
+                        Shell command to run when --post-export-
+                        action=command.
+  --post-export-video-command POST_EXPORT_VIDEO_COMMAND
+                        Shell command to run after each successful video
+                        export. Supports {input}, {output}, {output_dir},
+                        {output_stem}, and {output_suffix}.
+
+Benchmark:
+  --benchmark-filter BENCHMARK_FILTER
+                        Only run benchmarks whose name contains this string
+                        (e.g. 'basicvsrpp')
+  --benchmark-video BENCHMARK_VIDEO
+                        Video path for benchmark (can be repeated). Default:
+                        test_clip1_1080p.mp4, test_clip1_2160p.mp4

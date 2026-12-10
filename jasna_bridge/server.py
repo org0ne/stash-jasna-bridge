@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from . import VERSION
 from .config import map_path, validate_custom_preset
 from .jasna import JasnaError
 from .jobs import ACTIVE as JOB_ACTIVE, STATES as JOB_STATES, JobError
+from .options import OptionsReader
 from .mpegts import JASNA_MUX_DELAY_S, looks_partial, restamp, track_spans, trim_leading_audio
 from .playlist import retime
 from .sessions import Busy, NoSession
@@ -32,6 +34,8 @@ JOB_RE = r"(?P<job_id>[0-9a-f]{12})"
 ROUTES = [
     ("GET", re.compile(r"^/health$"), "health", False),
     ("GET", re.compile(r"^/presets$"), "presets", True),
+    # Jasna's options from `jasna --help`, for the jasna-batch preset builder.
+    ("GET", re.compile(r"^/options$"), "options", True),
     ("GET", re.compile(r"^/session$"), "session_get", True),
     ("POST", re.compile(r"^/session$"), "session_post", True),
     ("POST", re.compile(rf"^/session/{TOKEN_RE}/heartbeat$"), "heartbeat", False),
@@ -68,6 +72,8 @@ class Bridge:
         self.gpu = gpu    # GpuSampler, or None
         self.cookies = CookieValidator(stash, cfg.auth_cache_s) if cfg.auth_mode == "stash_cookie" else None
         self.started = time.time()
+        procs = getattr(sessions, "procs", None)
+        self.options = OptionsReader(cfg.jasna_binary, getattr(procs, "version_string", lambda: ""))
 
     def map_path(self, path: str) -> str:
         return map_path(self.cfg, path)
@@ -320,6 +326,16 @@ class Handler(BaseHTTPRequestHandler):
     def h_job_log(self, job_id: str):
         text = self.jobs_or_404().log_tail(job_id)
         self.send(HTTPStatus.OK, text.encode(), "text/plain; charset=utf-8")
+
+    def h_options(self):
+        """Jasna's options as the preset builder draws them: groups of
+        {flag, kind, choices, default, help}, read from `jasna --help` of
+        this bridge's binary (once per binary file)."""
+        try:
+            payload = self.bridge.options.read()
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            return self.error(HTTPStatus.SERVICE_UNAVAILABLE, f"cannot read Jasna's options: {err}")
+        self.send_json(HTTPStatus.OK, payload)
 
     def h_presets(self):
         cfg = self.bridge.cfg

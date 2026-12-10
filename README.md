@@ -75,6 +75,7 @@ All paths are also accepted under `server.path_prefix` (default `/jasna`).
 | GET | `/hls/{token}/stream.m3u8` | Jasna's VOD manifest, only for the live token |
 | GET | `/hls/{token}/seg_NNNNN.ts` | segment proxied from Jasna (blocks while it renders) |
 | GET | `/presets` | preset names, default, currently running, warm, `custom_allowed` |
+| GET | `/options` | Jasna's options for the jasna-batch plugin's preset builder: `{version, groups: [{title, options: [{flag, kind, choices?, metavar?, default?, number?, help}]}]}`, parsed from `jasna --help` of `jasna.binary` (read once per binary file, so a new Jasna in place is read again). `kind`: `bool` (`--x` / `--no-x`), `choice`, `value`, `flag` (bare switch). **503** when the help cannot be read |
 | GET | `/health` | Jasna reachable/streaming/managed/pid/warm + session snapshot; `gpu` = whole-GPU util %, VRAM and a short util history from nvidia-smi (`[gpu]`), or null |
 | POST | `/jobs` | `{scene_id, file_path, output_path, preset, flags}` → **201** `{job, position}`; **409** when the same file+preset is already queued or running; **403** outside `batch.output_roots`. Batch jobs, see below |
 | GET | `/jobs[?state=queued,running&unacknowledged=1]` | job list |

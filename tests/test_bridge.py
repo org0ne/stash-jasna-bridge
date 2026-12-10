@@ -2371,3 +2371,64 @@ class RetargetFlag(unittest.TestCase):
                          ["--cq", "25", "--retarget-high-fps", "off"])
         self.assertEqual(self.flags("0.13.0", ["--retarget-high-fps", "off"], mislabelled=(59.94, 29.97)),
                          ["--retarget-high-fps", "off"])
+
+
+class JasnaOptions(unittest.TestCase):
+    """GET /options: Jasna's options from `jasna --help`, for the
+    jasna-batch preset builder."""
+
+    HELP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jasna_help_0.13.0.txt")
+
+    def groups(self):
+        from jasna_bridge.options import parse_help
+        with open(self.HELP) as fh:
+            return {g["title"]: {o["flag"]: o for o in g["options"]} for g in parse_help(fh.read())}
+
+    def test_parse_kinds_and_defaults(self):
+        g = self.groups()
+        self.assertIn("Restoration", g)
+        self.assertIn("Encoding", g)
+        model = g["Restoration"]["--restoration-model-name"]
+        self.assertEqual(model["kind"], "choice")
+        self.assertIn("ltx-8step", model["choices"])
+        self.assertEqual(model["default"], "basicvsrpp")
+        canvas = g["Restoration"]["--ltx-large-canvas"]
+        self.assertEqual((canvas["kind"], canvas["default"]), ("bool", False))
+        self.assertIs(g["Restoration"]["--compile-basicvsrpp"]["default"], True)
+        split = g["Restoration"]["--ltx-auto-split"]
+        self.assertEqual((split["kind"], split["metavar"], split["default"], split["number"]),
+                         ("value", "PERCENT", "0", True))
+        self.assertNotIn("(default", split["help"])
+        self.assertEqual(g["Encoding"]["--fmp4"]["kind"], "flag")
+        self.assertEqual(g["Encoding"]["--codec"]["default"], "hevc")   # "Default: hevc", no parentheses
+        self.assertNotIn("default", g["Encoding"]["--cq"])
+        self.assertEqual(g["General"]["--log-level"]["choices"], ["debug", "info", "warning", "error"])
+        # a word argparse broke at the margin is joined again
+        self.assertIn("--post-export-action=command", g["Post-export action"]["--post-export-command"]["help"])
+
+    def test_endpoint_reads_the_binary_once(self):
+        tmp = tempfile.mkdtemp(prefix="jasna-opts-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        count = os.path.join(tmp, "count")
+        binary = os.path.join(tmp, "jasna")
+        with open(binary, "w") as fh:
+            fh.write(f"#!/bin/sh\n[ \"$1\" = --help ] || {{ echo 0.13.0; exit 0; }}\n"
+                     f"echo x >> {shlex.quote(count)}\ncat {shlex.quote(self.HELP)}\n")
+        os.chmod(binary, 0o755)
+        h = BridgeHarness({"jasna": {"binary": binary}})
+        self.addCleanup(h.close)
+        for _ in range(2):
+            status, body, _ = h.call("GET", "/options")
+            self.assertEqual(status, 200, body)
+        titles = [g["title"] for g in body["groups"]]
+        self.assertIn("Upscale whole video", titles)
+        self.assertIn("version", body)
+        with open(count) as fh:
+            self.assertEqual(len(fh.read().split()), 1)
+
+    def test_endpoint_without_a_binary(self):
+        h = BridgeHarness({"jasna": {"binary": ""}})
+        self.addCleanup(h.close)
+        status, body, _ = h.call("GET", "/options")
+        self.assertEqual(status, 503)
+        self.assertIn("binary", body["error"])

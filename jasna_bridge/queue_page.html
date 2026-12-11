@@ -248,7 +248,11 @@
   const LTX_STAGES = ["scan", "encode", "denoise", "compose"];
   const UPSCALE_STAGES = ["reading the source file", "upscaling"];
   const isLtx = (j) => (j.flags || []).some((f, i, a) => a[i - 1] === "--restoration-model-name" && /^ltx/i.test(f));
-  const isUpscale = (j) => (j.flags || []).some((f) => f === "--upscale" || f === "-upscale");
+  // jasna-batch's upscale before Jasna: --pre-upscale, or (before plugin
+  // 0.18.0) a bare --upscale; one followed by a value is Jasna's own.
+  const isUpscale = (j) => (j.flags || []).some((f, i, a) =>
+    f === "--pre-upscale" || f === "-pre-upscale"
+    || ((f === "--upscale" || f === "-upscale") && (i + 1 === a.length || a[i + 1].startsWith("-"))));
   const QUIET_WARN_S = 300;
   function progressBar(j) {
     const p = j.progress || {};

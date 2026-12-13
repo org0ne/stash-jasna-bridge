@@ -355,13 +355,16 @@ optional `[[paths.map]]` rewrites.
   constant ~100 ms off the audio; ffprobe warns about it ("Missing key
   frame while searching for timestamp" / "Cannot find an index entry
   before timestamp") in a fraction of a second, and the remux writes a
-  clean one. *Colour tag:* for a source with no colour matrix tag, Jasna
-  0.12.3 tags its output BT.709 even at SD sizes, while the pixels keep
-  the source's BT.601 values, so players show SD restores warm and red.
-  When the source is untagged and under 720 lines and the output says
-  BT.709, the tag is rewritten to BT.601 (`h264_metadata`/`hevc_metadata`
-  and the container's tags; no pixel changes). An upscale preset's
-  output is already tagged BT.601 by the wrapper and is left alone. The
+  clean one. *Colour tag:* Jasna reads every source as BT.709, whatever its tag,
+  and tags its output BT.709 (0.12.3; still so in 0.13.0 and 0.13.1,
+  measured 2026-12-13), while the pixels keep the source's values, so
+  players show the restores of BT.601 (SD) sources warm and red. When the
+  source is BT.601 (tagged `smpte170m`/`bt470bg` at any size since 0.8.2,
+  or untagged and under 720 lines) and the output says BT.709, the tag is
+  rewritten to BT.601 (`h264_metadata`/`hevc_metadata`/`av1_metadata` and
+  the container's tags; no pixel changes). An upscale preset's 720p
+  intermediate keeps the source's matrix and tag, and Jasna's output of
+  it says BT.709 too, so it is re-tagged the same way. The
   job records `audio_result` (`edit_list`, `colour`, `seconds`, and
   `from`/`to` when the audio changed) and a note per fix; a file that
   needs none is left byte-identical. A failed fix-up keeps Jasna's

@@ -1927,11 +1927,35 @@ class Batch(unittest.TestCase):
         self.assertTrue(result and result["colour"], result)
         self.assertEqual(audio.probe_video(out, ffprobe)["color_space"], "smpte170m")
         self.assertIsNone(audio.fix_output(out, "", ffmpeg, ffprobe, "", source_sd_untagged=True))   # done once
-        # a tagged source is taken at its word
+        # a tagged source is taken at its word: BT.709 is left alone, BT.601 (any size) is re-tagged (0.8.2)
         made = subprocess.run([*lavfi, "-c:v", "libx264", "-colorspace", "bt709", "-f", "matroska", self.src],
                               capture_output=True, text=True)
         self.assertEqual(made.returncode, 0, made.stderr)
-        self.assertFalse(audio.untagged_sd(self.src, ffprobe))
+        self.assertFalse(audio.bt601_source(self.src, ffprobe))
+        big = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=10", "-t", "1"]
+        for tag in ("smpte170m", "bt470bg"):
+            made = subprocess.run([*big, "-c:v", "libx264", "-colorspace", tag, "-f", "matroska", self.src],
+                                  capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            self.assertTrue(audio.bt601_source(self.src, ffprobe), tag)
+        made = subprocess.run([*big, "-c:v", "libx264", "-f", "matroska", self.src], capture_output=True, text=True)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertFalse(audio.bt601_source(self.src, ffprobe))      # untagged HD: BT.709
+
+    def test_av1_output_is_retagged_bt601(self):
+        from jasna_bridge import audio
+        ffmpeg, ffprobe = audio.find_tools()
+        if not (ffmpeg and ffprobe):
+            self.skipTest("ffmpeg not installed")
+        out = os.path.join(self.tmp, "jasna-out-av1.mp4")
+        made = subprocess.run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10",
+                               "-t", "1", "-c:v", "libsvtav1", "-colorspace", "bt709", "-color_primaries", "bt709",
+                               "-color_trc", "bt709", out], capture_output=True, text=True)
+        if made.returncode != 0:
+            self.skipTest(f"ffmpeg cannot make an AV1 fixture: {made.stderr.strip()[-200:]}")
+        result = audio.fix_output(out, "", ffmpeg, ffprobe, "", source_sd_untagged=True)
+        self.assertTrue(result and result["colour"], result)
+        self.assertEqual(audio.probe_video(out, ffprobe)["color_space"], "smpte170m")
 
     def test_retarget_is_left_out_for_a_source_mislabelled_high_rate(self):
         from jasna_bridge import audio

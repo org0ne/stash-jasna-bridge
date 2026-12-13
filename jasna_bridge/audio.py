@@ -11,11 +11,13 @@ before the move to the output share. One ffmpeg pass handles both:
   constant ~100 ms off the audio for the whole film. ffprobe warns about
   it in a fraction of a second; a stream-copy remux makes ffmpeg write a
   clean edit list. Checked on every output, whatever the audio.
-- Colour label. For a source with no colour matrix tag, Jasna (0.12.3)
-  tags its output BT.709 even at SD sizes, where the pixels keep the
-  source's BT.601 values, so players show SD restores warm and red. When
-  the source is untagged and under 720 lines, an output tagged BT.709 is
-  re-tagged BT.601 (bitstream and container; the pixels are not touched).
+- Colour label. Jasna reads every source as BT.709, whatever its tag
+  (0.12.3; still so in 0.13.0/0.13.1, measured 2026-12-13), and tags its
+  output BT.709, while the pixels keep the source's BT.601 values, so
+  players show SD restores warm and red. When the source is BT.601 (tagged
+  smpte170m/bt470bg at any size since 0.8.2; untagged and under 720 lines),
+  an output tagged BT.709 is re-tagged BT.601 (bitstream and container; the
+  pixels are not touched).
 
 Also here, a check on the source before the job starts:
 mislabelled_high_rate() finds files whose container says 50-60 fps while
@@ -36,9 +38,11 @@ ALLOWED_CODECS = {"aac"}
 EDIT_LIST_WARNINGS = ("Missing key frame while searching for timestamp", "Cannot find an index entry before timestamp")
 SD_MAX_HEIGHT = 719           # an untagged source this tall or less is BT.601 (as the upscale wrapper reads it)
 UNTAGGED = {"", "unknown", "unspecified", "reserved"}
+BT601_TAGGED = {"smpte170m", "bt470bg"}
 # Bitstream filters that rewrite the colour description in the video's VUI
-COLOUR_BSF = {"h264": "h264_metadata", "hevc": "hevc_metadata"}
+COLOUR_BSF = {"h264": "h264_metadata", "hevc": "hevc_metadata", "av1": "av1_metadata"}
 BT601_VUI = "matrix_coefficients=6:colour_primaries=6:transfer_characteristics=6"
+BT601_VUI_BY_CODEC = {"av1": "matrix_coefficients=6:color_primaries=6:transfer_characteristics=6"}
 BT601_TAGS = ["-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-colorspace", "smpte170m"]
 HIGH_RATE = 47                # a container rate at or over this is one --retarget-high-fps halves
 RATE_SAMPLE_S = 120           # how much of the source's start is read to measure its frame rate
@@ -100,11 +104,15 @@ def probe_video(path: str, ffprobe: str) -> dict:
             "color_space": s.get("color_space") or "", "rate": rate if rate > 0 else None}
 
 
-def untagged_sd(path: str, ffprobe: str) -> bool:
-    """True for a source with no colour matrix tag and at most SD_MAX_HEIGHT
-    lines: its pixels are BT.601, whatever Jasna's output will say."""
+def bt601_source(path: str, ffprobe: str) -> bool:
+    """True for a BT.601 source: tagged so, or with no colour matrix tag and
+    at most SD_MAX_HEIGHT lines. Its pixels are BT.601, whatever Jasna's
+    output will say."""
     v = probe_video(path, ffprobe)
-    return v["color_space"] in UNTAGGED and 0 < v["height"] <= SD_MAX_HEIGHT
+    return v["color_space"] in BT601_TAGGED or (v["color_space"] in UNTAGGED and 0 < v["height"] <= SD_MAX_HEIGHT)
+
+
+untagged_sd = bt601_source   # name used until 0.8.1 (untagged SD only)
 
 
 def mislabelled_high_rate(path: str, ffprobe: str) -> tuple[float, float] | None:
@@ -155,8 +163,8 @@ def fix_output(path: str, codec: str, ffmpeg: str, ffprobe: str, log_file: str =
                source_sd_untagged: bool = False) -> dict | None:
     """Repair `path` in place with one stream-copy remux when its audio is
     not `codec` (if one is asked for; "" = leave the audio alone), its
-    edit list is broken, or (source_sd_untagged: the source was an untagged
-    SD file) its video is tagged BT.709. Video is always copied; audio is
+    edit list is broken, or (source_sd_untagged: the source was BT.601,
+    see bt601_source) its video is tagged BT.709. Video is always copied; audio is
     re-encoded only when it has to change. Returns a summary when something
     was done: {"edit_list": bool, "colour": bool, "seconds": float} plus
     "from", "to", "channels", "bitrate" when the audio changed. None when
@@ -176,7 +184,8 @@ def fix_output(path: str, codec: str, ffmpeg: str, ffprobe: str, log_file: str =
     channels = max((s["channels"] for s in streams), default=2) or 2
     bitrate = f"{min(96 * channels, 512)}k"           # 192k for stereo
     audio_args = ["-c:a", codec, "-b:a", bitrate] if convert else ["-c:a", "copy"]
-    colour_args = ["-bsf:v", f"{COLOUR_BSF[video['codec']]}={BT601_VUI}", *BT601_TAGS] if relabel else []
+    colour_args = ["-bsf:v", f"{COLOUR_BSF[video['codec']]}={BT601_VUI_BY_CODEC.get(video['codec'], BT601_VUI)}",
+                   *BT601_TAGS] if relabel else []
     tmp = f"{path}.fix{os.path.splitext(path)[1]}"
     cmd = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", path,
            "-map", "0:v", "-map", "0:a?", "-map_metadata", "0", "-c:v", "copy", *colour_args, *audio_args,

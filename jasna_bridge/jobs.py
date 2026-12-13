@@ -803,7 +803,7 @@ class JobQueue:
                 log.warning("job %s: ffmpeg/ffprobe not found; audio not converted to %s", job.id, job.audio)
             return
         try:
-            sd_untagged = audio_fix.untagged_sd(self.stager.input_for(job), ffprobe)
+            sd_untagged = audio_fix.bt601_source(self.stager.input_for(job), ffprobe)
         except audio_fix.AudioError as err:
             log.warning("job %s: source colour not checked: %s", job.id, err)
             sd_untagged = False
@@ -824,7 +824,7 @@ class JobQueue:
             if result.get("edit_list"):
                 job.notes.append(f"edit list rewritten (stream-copy remux, {result['seconds']}s)")
             if result.get("colour"):
-                job.notes.append("colour tag BT.709 -> BT.601: the source is untagged SD, its pixels are BT.601")
+                job.notes.append("colour tag BT.709 -> BT.601: the source is BT.601 (Jasna reads every source as BT.709)")
         done = ([f"audio {result['from']} -> {result['to']}"] if result.get("from") else []) + \
             (["edit list rewritten"] if result.get("edit_list") else []) + \
             (["colour tag BT.709 -> BT.601"] if result.get("colour") else [])

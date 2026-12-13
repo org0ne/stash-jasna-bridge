@@ -11,13 +11,15 @@ before the move to the output share. One ffmpeg pass handles both:
   constant ~100 ms off the audio for the whole film. ffprobe warns about
   it in a fraction of a second; a stream-copy remux makes ffmpeg write a
   clean edit list. Checked on every output, whatever the audio.
-- Colour label. Jasna reads every source as BT.709, whatever its tag
-  (0.12.3; still so in 0.13.0/0.13.1, measured 2026-12-13), and tags its
-  output BT.709, while the pixels keep the source's BT.601 values, so
-  players show SD restores warm and red. When the source is BT.601 (tagged
-  smpte170m/bt470bg at any size since 0.8.2; untagged and under 720 lines),
-  an output tagged BT.709 is re-tagged BT.601 (bitstream and container; the
-  pixels are not touched).
+- Colour label. Jasna up to 0.13.0 reads every source as BT.709, whatever
+  its tag, and tags its output BT.709, while the pixels keep the source's
+  BT.601 values, so players show SD restores warm and red. When the source
+  is BT.601 (tagged smpte170m/bt470bg at any size since 0.8.2; untagged and
+  576 lines or less since 0.8.3, as mpv and Jasna 0.13.1 read it), an
+  output tagged BT.709 is re-tagged BT.601 (bitstream and container; the
+  pixels are not touched). Jasna 0.13.1 (measured 2026-12-13) honours the
+  tag, reads untagged sources by the same 576-line rule and tags its output
+  to match, so there is nothing to re-tag.
 
 Also here, a check on the source before the job starts:
 mislabelled_high_rate() finds files whose container says 50-60 fps while
@@ -36,7 +38,7 @@ from fractions import Fraction
 ALLOWED_CODECS = {"aac"}
 # ffprobe's complaints (stderr, -v warning) about an edit list whose media_time is off a keyframe
 EDIT_LIST_WARNINGS = ("Missing key frame while searching for timestamp", "Cannot find an index entry before timestamp")
-SD_MAX_HEIGHT = 719           # an untagged source this tall or less is BT.601 (as the upscale wrapper reads it)
+SD_MAX_HEIGHT = 576           # an untagged source this tall or less is BT.601 (mpv, Jasna 0.13.1, the upscale wrapper)
 UNTAGGED = {"", "unknown", "unspecified", "reserved"}
 BT601_TAGGED = {"smpte170m", "bt470bg"}
 # Bitstream filters that rewrite the colour description in the video's VUI

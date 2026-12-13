@@ -1941,6 +1941,12 @@ class Batch(unittest.TestCase):
         made = subprocess.run([*big, "-c:v", "libx264", "-f", "matroska", self.src], capture_output=True, text=True)
         self.assertEqual(made.returncode, 0, made.stderr)
         self.assertFalse(audio.bt601_source(self.src, ffprobe))      # untagged HD: BT.709
+        for size, sd in (("720x576", True), ("704x600", False)):     # the 576-line rule (0.8.3)
+            made = subprocess.run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                                   f"testsrc=size={size}:rate=10", "-t", "1", "-c:v", "libx264", "-f", "matroska",
+                                   self.src], capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            self.assertEqual(audio.bt601_source(self.src, ffprobe), sd, size)
 
     def test_av1_output_is_retagged_bt601(self):
         from jasna_bridge import audio

@@ -37,7 +37,7 @@ from .config import validate_custom_preset
 from .stash import StashError
 from . import audio as audio_fix
 from . import gpucheck
-from .staging import Stager
+from .staging import Stager, StageError
 
 log = logging.getLogger("bridge.jobs")
 
@@ -307,6 +307,31 @@ class JobQueue:
                  os.path.basename(source), client)
         self._wake.set()
         return job
+
+    def fetch(self, scene_id: str, stash_source: str) -> dict:
+        """Copy a scene's cloud source to the NAS before any job (0.9.0,
+        staging.py): previews and LUTs then read the copy, and the job that
+        comes later uses it."""
+        if not str(scene_id).isdigit() or not stash_source:
+            raise JobError("scene_id and file_path are required")
+        try:
+            files = self.stash.scene_files(scene_id)
+        except StashError as err:
+            raise JobError(str(err), 404)
+        if stash_source not in files:
+            raise JobError(f"file_path is not one of scene {scene_id}'s files", 404)
+        source = self.map_path(stash_source)
+        if not os.path.isfile(source):
+            raise JobError(f"source file not visible to the bridge: {source} (check [[paths.map]])", 404)
+        try:
+            out = self.stager.fetch(source, stash_source, str(scene_id))
+        except StageError as err:
+            raise JobError(str(err), 409)
+        self._save()
+        return out
+
+    def fetches(self) -> list[dict]:
+        return self.stager.fetch_list() if self.stager.enabled else []
 
     def cancel(self, job_id: str) -> Job:
         with self.lock:

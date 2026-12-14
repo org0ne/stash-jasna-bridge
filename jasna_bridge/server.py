@@ -57,6 +57,9 @@ ROUTES = [
     ("POST", re.compile(rf"^/jobs/{JOB_RE}/move$"), "job_move", True),
     ("POST", re.compile(rf"^/jobs/{JOB_RE}/retry$"), "job_retry", True),
     ("GET", re.compile(rf"^/jobs/{JOB_RE}/log$"), "job_log", True),
+    # 0.9.0: cloud sources copied to the NAS ahead of their jobs (staging.py)
+    ("GET", re.compile(r"^/fetches$"), "fetches_list", True),
+    ("POST", re.compile(r"^/fetches$"), "fetches_post", True),
 ]
 
 
@@ -326,6 +329,21 @@ class Handler(BaseHTTPRequestHandler):
     def h_job_log(self, job_id: str):
         text = self.jobs_or_404().log_tail(job_id)
         self.send(HTTPStatus.OK, text.encode(), "text/plain; charset=utf-8")
+
+    def h_fetches_list(self):
+        """Every NAS copy of a cloud source: fetches and queued jobs' own
+        copies, each {source, stash_source, scene_id, state, why, bytes,
+        total, path (when ready), by, jobs}."""
+        jobs = self.jobs_or_404()
+        self.send_json(HTTPStatus.OK, {"enabled": jobs.stager.enabled, "fetches": jobs.fetches()})
+
+    def h_fetches_post(self):
+        """Body {"scene_id", "file_path"} (the Stash path, as for /jobs):
+        copy that cloud source to the NAS now. Answers the copy's state."""
+        jobs = self.jobs_or_404()
+        body = self.read_json()
+        out = jobs.fetch(str(body.get("scene_id") or "").strip(), str(body.get("file_path") or ""))
+        self.send_json(HTTPStatus.ACCEPTED if out["state"] != "ready" else HTTPStatus.OK, {"fetch": out})
 
     def h_options(self):
         """Jasna's options as the preset builder draws them: groups of

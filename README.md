@@ -84,6 +84,8 @@ All paths are also accepted under `server.path_prefix` (default `/jasna`).
 | POST | `/jobs/{id}/retry` | put a failed job back at the end of the queue as a fresh run (same id; attempts, error and `ingested` cleared; the plugin's *Sync* is run with event `retried`) → `{job, position}`; **409** when it is not failed, its output already exists, or an identical job is queued or running |
 | POST | `/jobs/{id}/ack` | the plugin has ingested the result; optional body `{"scene_id"}` = the Stash scene made from the output (`result_scene_id`, which the queue page links a done job to) |
 | GET | `/jobs/{id}/log` | tail of Jasna's output for the job (text) |
+| GET | `/fetches` | every NAS copy of a cloud source, fetched ahead or a queued job's (0.9.0) |
+| POST | `/fetches` | copy a scene's cloud source to the NAS now, before its job (0.9.0) |
 | GET | `/batch`, `/batch/check` | queue snapshot (`paused`, `paused_since`, `running`, `queued`, ...) / environment checks for the plugin's *Check settings* task |
 | POST | `/batch/pause` | start no more jobs; body `{"stop_running": true}` also kills the running Jasna and puts its job back at the head of the queue (progress lost) so the GPU is free at once. Persisted: a restarted bridge stays paused |
 | POST | `/batch/resume` | start jobs again (a job stopped by a pause runs first) |
@@ -335,6 +337,23 @@ optional `[[paths.map]]` rewrites.
   and `/health`'s batch snapshot carries the last budget reading. While a
   copy runs, `<scratch_dir>/staging.json` names it, so the PikPak meter's
   sampler credits the download to the bridge.
+- **Fetching ahead** (0.9.0). `POST /fetches` (`{"scene_id", "file_path"}`,
+  the Stash path as for `/jobs`) copies a cloud source to
+  `<stage_dir>/f-<key>/` before any job exists, so jav-scout's Jasna tab
+  (through jasna-batch 0.28's `fetch` mode) can preview and measure the
+  file, and save a manual `.lut.json` beside the copy, without reading
+  PikPak again. A fetch is someone's request: it goes before job copies and
+  waits only for a quota smaller than the file or a full staging folder,
+  not for the month's pace. A job queued for that source claims the copy,
+  sidecars and all, instead of copying again (while the fetch runs, the job
+  waits for it); the copy is deleted when a job that read it is done, and
+  `fetch_keep_h` (168) after its last use otherwise (a cancelled or failed
+  job gives its claim back). Asking again for a source that has a copy, a
+  fetch's or a queued job's own, answers that copy. `GET /fetches` lists
+  every copy (`source`, `stash_source`, `scene_id`, `state` queued, held,
+  copying, ready or error with `why`, `bytes`, `total`, `path` once ready,
+  `by` fetch or job, `jobs`). Fetches are kept in
+  `<scratch_dir>/fetches.json` across restarts.
 - **Queue order.** Jobs run lowest `rank` first; a job's rank is its
   submission time until `POST /jobs/{id}/move` (the `/queue` page's
   drag) renumbers the queued jobs 0, 1, 2 ..., so later submissions still

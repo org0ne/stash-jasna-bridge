@@ -126,6 +126,7 @@ class Config:
     batch_stage_rc_credentials: str = ""   # env file with RCLONE_RC_USER / RCLONE_RC_PASS
     batch_stage_ahead: int = 1       # copies kept ready beyond the next job's
     batch_stage_keep_failed_h: float = 24.0   # a failed job's copy is kept this long for a Retry
+    batch_fetch_keep_h: float = 168.0   # 0.9.0: a copy fetched ahead (POST /fetches) no job uses is kept this long
     batch_budget_url: str = ""       # jav-scout's GET /api/pikpak/budget; copies wait while it says so. Blank: never
 
     # [gpu]: whole-GPU load sampled with nvidia-smi for the queue page's
@@ -298,6 +299,7 @@ def from_dict(data: dict) -> Config:
     cfg.batch_stage_rc_credentials = _get(batch, "stage_rc_credentials", cfg.batch_stage_rc_credentials)
     cfg.batch_stage_ahead = _get(batch, "stage_ahead", cfg.batch_stage_ahead)
     cfg.batch_stage_keep_failed_h = _get(batch, "stage_keep_failed_h", cfg.batch_stage_keep_failed_h)
+    cfg.batch_fetch_keep_h = _get(batch, "fetch_keep_h", cfg.batch_fetch_keep_h)
     cfg.batch_budget_url = _get(batch, "budget_url", cfg.batch_budget_url)
     gpu = data.get("gpu", {})
     cfg.gpu_sample = _get(gpu, "sample", cfg.gpu_sample)

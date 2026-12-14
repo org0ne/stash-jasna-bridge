@@ -115,5 +115,6 @@ stall_min = 30              # a running job whose log has had no new output for 
 #stage_rc_credentials = "~/.config/jasna-batch/rclone-rc.env"   # RCLONE_RC_USER / RCLONE_RC_PASS
 #stage_ahead = 1             # copies kept ready beyond the next job's
 #stage_keep_failed_h = 24    # a failed job's copy is kept this long for a Retry
+#fetch_keep_h = 168          # a copy fetched ahead of its job (POST /fetches) that no job uses is kept this long
 #budget_url = "http://192.168.11.232:8790/api/pikpak/budget"   # jav-scout: copies wait while PikPak
                             #   downloads run ahead of the month's pace; local-source jobs run meanwhile

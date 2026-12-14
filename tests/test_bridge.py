@@ -2344,6 +2344,121 @@ class Staging(unittest.TestCase):
         self.assertEqual(seen["copying"][0]["path"], "Scraped/CODE-1 Name - Title (2020)/CODE-1.mp4")
         self.assertEqual(seen["copying"][0]["job"], jid)
 
+    # ----- fetches (0.9.0) -----
+    def fetch(self, scene="9", status=(200, 202)):
+        src = self.src if scene == "9" else self.local
+        st, body, _ = self.h.call("POST", "/fetches", {"scene_id": scene, "file_path": src})
+        self.assertIn(st, status, body)
+        return body
+
+    def fetched(self, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            fs = self.h.call("GET", "/fetches")[1]["fetches"]
+            if fs and fs[0]["state"] == "ready":
+                return fs[0]
+            time.sleep(0.05)
+        self.fail(f"no fetch became ready: {fs}")
+
+    def test_fetch_copies_ahead_and_the_job_reads_that_copy(self):
+        self.copier.delay = 0.05
+        self.assertEqual(self.fetch()["fetch"]["state"], "queued")
+        f = self.fetched()
+        key = staging.fetch_key(self.src)
+        self.assertEqual(f["path"], os.path.join(self.stage_dir, key, "CODE-1.mp4"))
+        self.assertEqual(f["stash_source"], self.src)
+        self.assertEqual(f["scene_id"], "9")
+        # a LUT saved beside the copy (the Jasna tab) travels with it to the job
+        with open(os.path.join(self.stage_dir, key, "CODE-1.lut.json"), "w") as fh:
+            fh.write('{"blend": 0.3, "manual": true, "skin_hue": 4}')
+        self.assertEqual(self.fetch()["fetch"]["state"], "ready")   # asking again copies nothing
+        jid = self.submit()
+        j = self.wait(jid, {"done", "failed"})
+        self.assertEqual(j["state"], "done", j["error"])
+        self.assertEqual(j["command"][j["command"].index("--input") + 1], f["path"])
+        self.assertEqual(len(self.copier.started), 1)
+        self.assertTrue(any("fetched to the NAS beforehand" in n for n in j["notes"]), j["notes"])
+        # done: the copy goes, and so does the fetch
+        self.assertFalse(os.path.exists(os.path.join(self.stage_dir, key)))
+        self.assertEqual(self.h.call("GET", "/fetches")[1]["fetches"], [])
+
+    def test_fetch_ignores_the_pace_but_not_the_quota(self):
+        self.copier.delay = 0.05
+        self.budget.value = {"known": True, "pace_held": True, "pace_why": "ahead", "left": 10**13}
+        self.fetch()
+        self.fetched()
+        self.budget.value = {"known": True, "pace_held": False, "left": 3}
+        self.fetch(scene="9")   # ready already: nothing to hold
+        st = staging.held_for(self.budget.value, 10, pace=False)
+        self.assertIn("left this month", st)
+        self.assertIsNone(staging.held_for({"known": True, "pace_held": True, "left": 10**13}, 10, pace=False))
+
+    def test_job_waits_for_a_fetch_under_way(self):
+        self.copier.delay = 1.0
+        self.fetch()
+        jid = self.submit()
+        deadline = time.time() + 5
+        while time.time() < deadline and (self.job(jid).get("stage") or {}).get("state") != "waiting":
+            time.sleep(0.05)
+        self.assertEqual(self.job(jid)["stage"]["why"], "being fetched to the NAS")
+        j = self.wait(jid, {"done", "failed"})
+        self.assertEqual(j["state"], "done", j["error"])
+        self.assertEqual(len(self.copier.started), 1)
+        self.assertIn(staging.fetch_key(self.src), j["command"][j["command"].index("--input") + 1])
+
+    def test_a_queued_jobs_own_copy_answers_a_fetch(self):
+        self.h.jobs.pause()
+        self.copier.delay = 0.05
+        jid = self.submit()
+        deadline = time.time() + 10
+        while time.time() < deadline and (self.job(jid).get("stage") or {}).get("state") != "ready":
+            time.sleep(0.05)
+        f = self.fetch()["fetch"]
+        self.assertEqual((f["by"], f["state"], f["jobs"]), ("job", "ready", [jid]))
+        self.assertEqual(f["path"], os.path.join(self.stage_dir, jid, "CODE-1.mp4"))
+        self.assertEqual(len(self.copier.started), 1)
+
+    def test_cancelled_job_gives_the_fetched_copy_back(self):
+        self.copier.delay = 0.05
+        self.fetch()
+        f = self.fetched()
+        self.h.jobs.pause()
+        jid = self.submit()
+        deadline = time.time() + 5
+        while time.time() < deadline and self.job(jid)["staged"] != f["path"]:
+            time.sleep(0.05)
+        self.assertEqual(self.h.call("GET", "/fetches")[1]["fetches"][0]["jobs"], [jid])
+        self.assertEqual(self.h.call("DELETE", f"/jobs/{jid}")[0], 200)
+        self.assertTrue(os.path.isfile(f["path"]))
+        self.assertEqual(self.h.call("GET", "/fetches")[1]["fetches"][0]["jobs"], [])
+
+    def test_fetch_of_a_local_source_is_refused(self):
+        body = self.fetch(scene="10", status=(409,))
+        self.assertIn("needs no fetch", body["error"])
+
+    def test_unused_fetches_expire(self):
+        self.copier.delay = 0.05
+        self.fetch()
+        f = self.fetched()
+        st = self.h.jobs.stager
+        stray = os.path.join(self.stage_dir, "f-0123456789abcdef")
+        os.makedirs(stray)
+        with self.h.jobs.lock:
+            st.fetches[staging.fetch_key(self.src)]["used"] = time.time() - st.cfg.batch_fetch_keep_h * 3600 - 1
+        st.sweep()
+        self.assertFalse(os.path.exists(os.path.dirname(f["path"])))
+        self.assertFalse(os.path.exists(stray))
+        self.assertEqual(st.fetches, {})
+
+    def test_fetches_survive_a_restart(self):
+        self.copier.delay = 0.05
+        self.fetch()
+        self.fetched()
+        st = self.h.jobs.stager
+        again = staging.Stager(st.cfg, self.h.jobs, copier=self.copier, budget=self.budget)
+        again._load_fetches()
+        self.assertEqual(again.fetches[staging.fetch_key(self.src)]["state"], "ready")
+
     def test_parse_mount(self):
         self.assertEqual(staging.parse_mount("/mnt/pikpak = pikpak:"), ("/mnt/pikpak/", "pikpak:"))
         self.assertIsNone(staging.parse_mount("pikpak:"))

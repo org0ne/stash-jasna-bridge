@@ -23,10 +23,22 @@ nothing. A copy that has started finishes.
 
 While a copy runs, <scratch_dir>/staging.json names its source, so the
 PikPak meter's sampler on this host credits the download to the bridge.
+
+Fetches (0.9.0): POST /fetches copies a scene's cloud source to
+<stage_dir>/f-<key>/ before any job exists, so jav-scout's Jasna tab can
+preview and measure it (and save a manual LUT beside it) without reading
+PikPak again. A fetch is someone's request: it goes before job copies, and
+waits only for a quota smaller than the file or a full staging folder, not
+for the month's pace. A job queued for that source later claims the copy
+(sidecars included) instead of copying again; the copy is deleted once a
+job that used it is done, and kept `fetch_keep_h` after its last use
+otherwise (a cancelled or failed job gives its claim back). Fetches are
+kept in <scratch_dir>/fetches.json.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -40,6 +52,7 @@ import urllib.request
 log = logging.getLogger("bridge.staging")
 
 JOB_DIR_RE = re.compile(r"^[0-9a-f]{12}$")   # Job ids: secrets.token_hex(6)
+FETCH_DIR_RE = re.compile(r"^f-[0-9a-f]{16}$")   # fetches: f-<sha1 of the source path>
 RETRY_S = 600            # a failed copy is tried again after this long...
 MAX_TRIES = 3            # ...and the job fails after this many failed copies
 SWEEP_S = 300
@@ -48,6 +61,10 @@ LUT_SIDECARS = (".lut.json", ".lut.cube")   # jasna-batch's per-video LUT; a man
 
 class StageError(Exception):
     pass
+
+
+def fetch_key(source: str) -> str:
+    return "f-" + hashlib.sha1(source.encode()).hexdigest()[:16]
 
 
 def parse_mount(text: str) -> tuple[str, str] | None:
@@ -164,13 +181,14 @@ class BudgetClient:
         return self._state
 
 
-def held_for(state: dict | None, need: int) -> str | None:
+def held_for(state: dict | None, need: int, pace: bool = True) -> str | None:
     """Why a copy of `need` bytes must wait, or None. jav-scout's reserve
     holds only its own reads (the reserve is kept for Jasna); the pace and a
-    quota too small for the file hold Jasna's copies."""
+    quota too small for the file hold Jasna's copies. pace=False (a fetch
+    someone asked for): only the quota."""
     if not state or not state.get("known"):
         return None
-    if state.get("pace_held"):
+    if pace and state.get("pace_held"):
         return state.get("pace_why") or "PikPak downloads are ahead of the month's pace"
     left = state.get("left")
     if left is not None and left < need * 1.05:
@@ -207,7 +225,10 @@ class Stager:
             budget = BudgetClient(cfg.batch_budget_url)
         self.budget = budget
         self.active = None            # the Job being copied
-        self.handle = None            # its copier handle
+        self.handle = None            # its copier handle (or the fetch's)
+        self.fetching = None          # the key of the fetch being copied (never with active)
+        self.fetches: dict[str, dict] = {}
+        self.fetch_file = os.path.join(queue.scratch_dir, "fetches.json")
         self._next_sweep = 0.0
         self._status_written = None
         self.status_file = os.path.join(queue.scratch_dir, "staging.json")
@@ -246,6 +267,7 @@ class Stager:
     def start(self) -> None:
         if self.enabled:
             os.makedirs(self.dir, exist_ok=True)
+            self._load_fetches()
             self._thread.start()
             log.info("staging cloud sources under %s into %s%s", self.mount[0], self.dir,
                      f" (budget {self.cfg.batch_budget_url})" if self.budget else " (no budget)")
@@ -262,7 +284,11 @@ class Stager:
         if self.active is job and self.handle is not None:
             self.copier.stop(self.handle)
             self.active = self.handle = None
-        self._remove(job.id)
+        key = self._fetch_of(job)
+        if key:
+            self._unclaim(job, key, drop=job.state == "done")
+        else:
+            self._remove(job.id)
         with self.q.lock:
             job.staged = ""
             if job.stage and job.stage.get("state") != "ready":
@@ -287,9 +313,12 @@ class Stager:
         changed = False
         if self.active is not None:
             changed |= self._poll()
+        elif self.fetching is not None:
+            changed |= self._poll_fetch()
+        changed |= self._claim()
         want = self._wanted()
-        if self.active is None:
-            changed |= self._adopt(want) or self._begin(want)
+        if self.active is None and self.fetching is None:
+            changed |= self._adopt(want) or self._adopt_fetch() or self._begin_fetch() or self._begin(want)
         changed |= self._clear_unwanted(want)
         if time.time() >= self._next_sweep:
             self._next_sweep = time.time() + SWEEP_S
@@ -300,8 +329,9 @@ class Stager:
             self.q._wake.set()
 
     def _wanted(self) -> list:
-        """The next stage_ahead + 1 queued cloud jobs, in queue order."""
-        jobs = [j for j in self.q.queued() if self.needs(j)]
+        """The next stage_ahead + 1 queued cloud jobs, in queue order (a job
+        whose source is being fetched waits for the fetch: _claim)."""
+        jobs = [j for j in self.q.queued() if self.needs(j) and not self._fetch_pending(j.source)]
         return jobs[: max(0, int(self.cfg.batch_stage_ahead)) + 1]
 
     def _set(self, job, **stage) -> None:
@@ -467,7 +497,8 @@ class Stager:
         ids = {j.id for j in want}
         with self.q.lock:
             for j in self.q.jobs.values():
-                if j.state == "queued" and j.id not in ids and j.stage and j.stage.get("state") in ("held", "waiting"):
+                if j.state == "queued" and j.id not in ids and j.stage and j.stage.get("state") in ("held", "waiting") \
+                    and not j.stage.get("fetch"):
                     j.stage = None
                     changed = True
         return changed
@@ -494,12 +525,14 @@ class Stager:
             if job is not None:
                 with self.q.lock:
                     job.staged = ""
+        self._sweep_fetches(names, now, keep_s)
 
     def _write_status(self) -> None:
         """staging.json: the copy in progress, for the PikPak meter's sampler."""
-        job = self.active
+        job, f = self.active, self.fetches.get(self.fetching) if self.fetching else None
         status = {"copying": [{"path": job.source[len(self.mount[0]):], "since": (job.stage or {}).get("since"),
-                               "job": job.id}] if job is not None else []}
+                               "job": job.id}] if job is not None else
+                  [{"path": f["source"][len(self.mount[0]):], "since": f.get("since"), "fetch": f["key"]}] if f else []}
         if status == self._status_written:
             return
         tmp = self.status_file + ".tmp"
@@ -517,6 +550,319 @@ class Stager:
         free = _free_gb(self.dir) if self.enabled else None
         return {"enabled": self.enabled, "dir": self.dir, "free_gb": round(free, 1) if free is not None else None,
                 "copying": self.active.id if self.active is not None else None,
+                "fetching": self.fetching,
+                "fetches": len(self.fetches),
                 "budget": None if b is None else {k: b.get(k) for k in ("known", "pace_held", "pace_why", "left",
                                                                          "allowance_per_day", "used_day")},
                 "budget_error": self.budget.error if self.budget else None}
+
+    # ----- fetches (0.9.0): a cloud source copied before any job asks -----
+    def fetch(self, source: str, stash_source: str, scene_id: str) -> dict:
+        """Copy `source` to the NAS ahead of its job (POST /fetches). A copy
+        that exists or is under way (a fetch's, or a queued job's) is
+        answered as it is; a failed or vanished one is asked again."""
+        if not self.enabled:
+            raise StageError("staging is off on this bridge (batch.stage_dir, stage_rc_url)")
+        if not source.startswith(self.mount[0]):
+            raise StageError(f"{source} is not under {self.mount[0]}: it needs no fetch")
+        total = os.path.getsize(source)
+        now = time.time()
+        with self.q.lock:
+            job = self._job_copy(source)
+            if job is not None:
+                return self._job_view(job)
+            key = fetch_key(source)
+            f = self.fetches.get(key)
+            if f is None or f["state"] == "error" or (f["state"] == "ready" and not self._fetch_ready(f)):
+                fresh = f is None or f["state"] == "error"
+                f = {"key": key, "source": source, "stash_source": stash_source, "scene_id": str(scene_id),
+                     "total": total, "bytes": 0, "state": "queued", "why": "", "requested": now, "used": now,
+                     "jobs": [] if f is None else f["jobs"], "tries": 0}
+                self.fetches[key] = f
+                log.info("fetch %s: %s (%.2f GB) asked for scene %s%s", key, source, total / 1e9, scene_id,
+                         "" if fresh else " again (its copy is gone)")
+            else:
+                f["used"] = now
+            view = self._fetch_view(f)
+        self._save_fetches()
+        return view
+
+    def fetch_list(self) -> list[dict]:
+        """Every NAS copy of a cloud source: fetches, and queued or running
+        jobs' own copies (being made or ready), one per source."""
+        out: dict[str, dict] = {}
+        with self.q.lock:
+            for f in self.fetches.values():
+                out[f["source"]] = self._fetch_view(f)
+            for job in self.q.jobs.values():
+                if job.state in ("queued", "running") and self.needs(job) and job.source not in out \
+                        and (job.stage or {}).get("state") in ("copying", "ready"):
+                    out[job.source] = self._job_view(job)
+        return list(out.values())
+
+    def fetch_path(self, f: dict) -> str:
+        return os.path.join(self.dir, f["key"], os.path.basename(f["source"]))
+
+    def _fetch_ready(self, f: dict) -> bool:
+        try:
+            return os.path.getsize(self.fetch_path(f)) == f["total"]
+        except OSError:
+            return False
+
+    def _fetch_pending(self, source: str) -> bool:
+        f = self.fetches.get(fetch_key(source))
+        return bool(f) and f["state"] in ("queued", "held", "copying")
+
+    def _fetch_of(self, job) -> str | None:
+        """The fetch whose copy this job reads, if it claimed one."""
+        if not job.staged:
+            return None
+        key = os.path.basename(os.path.dirname(job.staged))
+        return key if FETCH_DIR_RE.match(key) else None
+
+    def _job_copy(self, source: str):
+        """A queued or running job's own copy of this source, made or under way."""
+        for job in self.q.jobs.values():
+            if job.state in ("queued", "running") and job.source == source and not self._fetch_of(job) \
+                    and (job.stage or {}).get("state") in ("copying", "ready"):
+                return job
+        return None
+
+    def _fetch_view(self, f: dict) -> dict:
+        ready = f["state"] == "ready"
+        return {"source": f["source"], "stash_source": f.get("stash_source", ""), "scene_id": f.get("scene_id", ""),
+                "state": f["state"], "why": f.get("why", ""), "bytes": f["total"] if ready else f.get("bytes") or 0,
+                "total": f["total"], "path": self.fetch_path(f) if ready else "", "by": "fetch",
+                "jobs": list(f.get("jobs") or []), "requested": f.get("requested"), "since": f.get("since"),
+                "done_at": f.get("done_at")}
+
+    def _job_view(self, job) -> dict:
+        st = job.stage or {}
+        ready = st.get("state") == "ready" and self.ready(job)
+        return {"source": job.source, "stash_source": job.stash_source, "scene_id": job.scene_id,
+                "state": "ready" if ready else "copying", "why": "",
+                "bytes": job.source_bytes if ready else st.get("bytes") or 0, "total": job.source_bytes,
+                "path": job.staged if ready else "", "by": "job", "jobs": [job.id], "requested": job.created,
+                "since": st.get("since"), "done_at": None}
+
+    def _claim(self) -> bool:
+        """Queued jobs read a fetched copy of their source: claim a ready
+        one, wait for one under way, and copy as usual after a failed one."""
+        changed = False
+        now = time.time()
+        for job in self.q.queued():
+            if not self.needs(job) or self.ready(job):
+                continue
+            key = fetch_key(job.source)
+            f = self.fetches.get(key)
+            st = job.stage or {}
+            if f and f["state"] == "ready" and self._fetch_ready(f):
+                with self.q.lock:
+                    job.staged = self.fetch_path(f)
+                    job.stage = {"state": "ready", "why": "", "bytes": f["total"], "total": f["total"], "fetch": key}
+                    note = f"read from a copy fetched to the NAS beforehand ({f['total'] / 1e9:.2f} GB from {self.mount[1]})"
+                    job.notes = [n for n in job.notes if not n.startswith("read from a copy")] + [note]
+                    if job.id not in f["jobs"]:
+                        f["jobs"].append(job.id)
+                    f["used"] = now
+                log.info("job %s: reads the fetched copy %s", job.id, job.staged)
+                changed = True
+            elif f and f["state"] in ("queued", "held", "copying"):
+                # a held fetch holds the job too, so the worker runs local jobs meanwhile
+                state, why = ("held", f"its fetch waits: {f.get('why')}") if f["state"] == "held" \
+                    else ("waiting", "being fetched to the NAS")
+                if st.get("fetch") != key or st.get("state") != state or st.get("why") != why:
+                    self._set(job, state=state, why=why, fetch=key, since=now)
+                    changed = True
+            elif st.get("fetch") and st.get("state") != "ready":
+                with self.q.lock:
+                    job.stage = None        # the fetch failed or went: the job copies on its own
+                changed = True
+        if changed:
+            self._save_fetches()
+        return changed
+
+    def _unclaim(self, job, key: str, drop: bool) -> None:
+        """A job is over with a fetched copy: a done job's copy goes (unless
+        another job still reads it); otherwise the claim is given back."""
+        with self.q.lock:
+            f = self.fetches.get(key)
+            if f is not None:
+                f["jobs"] = [j for j in f["jobs"] if j != job.id]
+                f["used"] = time.time()
+                drop = drop and not f["jobs"]
+                if drop:
+                    del self.fetches[key]
+        if f is None or drop:
+            self._remove_dir(key, f"fetch {key}: copy deleted (job {job.id} is {job.state})")
+        self._save_fetches()
+
+    def _hold_fetch(self, need: int) -> str | None:
+        why = held_for(self.budget.state() if self.budget else None, need, pace=False)
+        if why:
+            return why
+        free = _free_gb(self.dir)
+        if free is not None and free < need / 1e9 + self.cfg.batch_min_free_gb:
+            return f"only {free:.0f} GB free in {self.dir} for a {need / 1e9:.1f} GB copy"
+        return None
+
+    def _adopt_fetch(self) -> bool:
+        for f in self.fetches.values():
+            if f["state"] == "copying" and f.get("rc_job") is not None:
+                self.fetching, self.handle = f["key"], f["rc_job"]
+                log.info("fetch %s: following the copy started before the restart (rclone job %s)", f["key"], self.handle)
+                return True
+        return False
+
+    def _begin_fetch(self) -> bool:
+        """The oldest fetch asked for goes first; the rest wait behind it."""
+        now = time.time()
+        for f in sorted(self.fetches.values(), key=lambda f: f.get("requested") or 0):
+            if f["state"] == "error":
+                if f.get("retry_at") is None or now < f["retry_at"]:
+                    continue
+            elif f["state"] not in ("queued", "held"):
+                continue
+            why = self._hold_fetch(f["total"])
+            if why:
+                if f["state"] != "held" or f.get("why") != why:
+                    with self.q.lock:
+                        f.update(state="held", why=why)
+                    self._save_fetches()
+                    return True
+                return False
+            return self._start_fetch(f)
+        return False
+
+    def _start_fetch(self, f: dict) -> bool:
+        rel = f["source"][len(self.mount[0]):]
+        self._remove_dir(f["key"])
+        try:
+            handle = self.copier.start(rel, self.dir_nas, f"{f['key']}/{os.path.basename(f['source'])}")
+        except StageError as err:
+            return self._fetch_failed(f, str(err))
+        self.fetching, self.handle = f["key"], handle
+        with self.q.lock:
+            f.update(state="copying", why="", rc_job=handle, since=time.time(), bytes=0)
+        self._save_fetches()
+        log.info("fetch %s: copying %s (%.2f GB) from %s to %s", f["key"], rel, f["total"] / 1e9, self.mount[1],
+                 self.dir_nas)
+        return True
+
+    def _poll_fetch(self) -> bool:
+        key, handle = self.fetching, self.handle
+        f = self.fetches.get(key)
+        if f is None:                       # dropped while it ran
+            self.copier.stop(handle)
+            self.fetching = self.handle = None
+            self._remove_dir(key)
+            return True
+        try:
+            st = self.copier.poll(handle)
+        except StageError as err:
+            self.fetching = self.handle = None
+            if self._check_fetch(f):
+                return True
+            log.info("fetch %s: rclone job %s is gone (%s); copying again", key, handle, err)
+            with self.q.lock:
+                f.update(state="queued", rc_job=None)
+            self._save_fetches()
+            return True
+        if st["bytes"] is not None and st["bytes"] != f.get("bytes"):
+            with self.q.lock:
+                f["bytes"] = st["bytes"]
+        if not st["finished"]:
+            return False
+        self.fetching = self.handle = None
+        if not st["success"]:
+            return self._fetch_failed(f, st["error"] or "rclone copy failed")
+        if not self._check_fetch(f, wait_s=120):
+            return self._fetch_failed(f, "the copy finished but the file is missing or short")
+        return True
+
+    def _check_fetch(self, f: dict, wait_s: float = 0) -> bool:
+        deadline = time.time() + wait_s
+        while not self._fetch_ready(f):
+            if time.time() >= deadline or self._stop.is_set():
+                return False
+            time.sleep(2)
+        took = f" in {time.time() - f['since']:.0f}s" if f.get("since") else ""
+        with self.q.lock:
+            f.update(state="ready", why="", bytes=f["total"], rc_job=None, done_at=time.time(), used=time.time())
+        self._save_fetches()
+        log.info("fetch %s: copied %s%s", f["key"], self.fetch_path(f), took)
+        return True
+
+    def _fetch_failed(self, f: dict, error: str) -> bool:
+        tries = f.get("tries", 0) + 1
+        self._remove_dir(f["key"])
+        last = tries >= MAX_TRIES
+        with self.q.lock:
+            f.update(state="error", why=f"copy failed: {error}"[:300], tries=tries, rc_job=None,
+                     retry_at=None if last else time.time() + RETRY_S)
+        self._save_fetches()
+        log.warning("fetch %s: copying %s failed (try %d of %d%s): %s", f["key"], f["source"], tries, MAX_TRIES,
+                    "" if last else f", again in {RETRY_S // 60} min", error)
+        return True
+
+    def _sweep_fetches(self, names: list[str], now: float, keep_failed_s: float) -> None:
+        """Claims of jobs that are over go back; fetches no job uses expire
+        fetch_keep_h after their last use; folders without a fetch go."""
+        changed = False
+        keep_s = self.cfg.batch_fetch_keep_h * 3600
+        for key, f in list(self.fetches.items()):
+            for jid in list(f["jobs"]):
+                job = self.q.get(jid)
+                if job is not None and (job.state in ("queued", "running")
+                                        or (job.state == "failed" and now - (job.finished or now) < keep_failed_s)):
+                    continue
+                with self.q.lock:
+                    f["jobs"].remove(jid)
+                    f["used"] = now
+                    if job is not None and self._fetch_of(job) == key:
+                        job.staged = ""
+                changed = True
+            if not f["jobs"] and f["state"] != "copying" and key != self.fetching and now - f.get("used", now) > keep_s:
+                with self.q.lock:
+                    del self.fetches[key]
+                self._remove_dir(key, f"fetch {key}: unused for {self.cfg.batch_fetch_keep_h:g} h, copy deleted")
+                changed = True
+        for name in names:
+            if FETCH_DIR_RE.match(name) and name not in self.fetches and name != self.fetching:
+                self._remove_dir(name, f"fetch {name}: folder without a fetch deleted")
+        if changed:
+            self._save_fetches()
+            self.q._save()
+
+    def _remove_dir(self, name: str, message: str = "") -> None:
+        d = os.path.join(self.dir, name)
+        if os.path.isdir(d):
+            shutil.rmtree(d, ignore_errors=True)
+            if message:
+                log.info("%s", message)
+
+    def _load_fetches(self) -> None:
+        try:
+            with open(self.fetch_file) as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as err:
+            log.warning("cannot read %s: %s (no fetches kept)", self.fetch_file, err)
+            return
+        for f in data.get("fetches", []):
+            if isinstance(f, dict) and FETCH_DIR_RE.match(str(f.get("key"))) and f.get("source"):
+                f.setdefault("jobs", [])
+                self.fetches[f["key"]] = f
+
+    def _save_fetches(self) -> None:
+        with self.q.lock:
+            data = {"fetches": [dict(f) for f in self.fetches.values()]}
+        tmp = self.fetch_file + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(self.fetch_file), exist_ok=True)
+            with open(tmp, "w") as fh:
+                json.dump(data, fh, indent=1)
+            os.replace(tmp, self.fetch_file)
+        except OSError as err:
+            log.warning("could not write %s: %s", self.fetch_file, err)

@@ -312,8 +312,8 @@
     const log = j.log_file ? `<a class="log" href="${esc(node.base)}jobs/${j.id}/log" target="_blank">log</a>` : "";
     const action = (st === "queued" || st === "running")
       ? `<span class="acts">${top}<button class="danger" onclick="__cancel(${node.key},'${j.id}','${st}')">${st === "running" ? "Stop" : "Remove"}</button></span>`
-      : st === "failed"
-      ? `<span class="acts">${log}<button class="primary" onclick="__retry(${node.key},'${j.id}')" title="Queue this job again, at the end of ${node.name ? esc(node.name) + "'s" : "the"} queue">Retry</button></span>`
+      : st === "failed" || st === "cancelled"
+      ? `<span class="acts">${log}<button class="primary" onclick="__retry(${node.key},'${j.id}')" title="Queue this job again, at the end of ${node.name ? esc(node.name) + "'s" : "the"} queue">${st === "failed" ? "Retry" : "Re-queue"}</button></span>`
       : log;
     const nodeChip = multi && pos == null && st !== "running" ? `<span class="chip">${esc(node.name)}</span>` : "";
     const head = st === "queued" && j.head ? " · back at the head after a pause" : "";

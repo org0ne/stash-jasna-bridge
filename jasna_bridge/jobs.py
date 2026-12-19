@@ -357,15 +357,18 @@ class JobQueue:
         return job
 
     def retry(self, job_id: str) -> Job:
-        """Put a failed job back on the queue, at the end, as a fresh run:
-        same id, source, preset and flags, its attempts and acknowledgement
-        cleared so the plugin's Sync tags the scene Queued again."""
+        """Put a failed or cancelled (stopped / removed) job back on the
+        queue, at the end, as a fresh run: same id, source, preset and flags,
+        its attempts and acknowledgement cleared so the plugin's Sync tags
+        the scene Queued again. Cancelled since 0.10.0 (the queue page's
+        Re-queue)."""
         with self.lock:
             job = self.jobs.get(job_id)
             if job is None:
                 raise JobError("no such job", 404)
-            if job.state != "failed":
-                raise JobError(f"job is {job.state}; only failed jobs can be retried", 409)
+            if job.state not in ("failed", "cancelled"):
+                raise JobError(f"job is {job.state}; only failed or cancelled jobs can be queued again", 409)
+            was = job.state
             for j in self.jobs.values():
                 if j.state in ACTIVE and j.source == job.source and j.preset == job.preset:
                     raise JobError("an identical job is already queued or running", 409, job=j.public())
@@ -375,7 +378,10 @@ class JobQueue:
                 # Another job made it since (BUR-144, 2026-11-20: a 99-minute retry
                 # of a job redone and ingested ten days earlier, refused at the move).
                 raise JobError(f"output already exists: {job.output}; nothing to retry", 409)
-            job.notes.append(f"retried after: {job.error}" if job.error else "retried")
+            if was == "cancelled":
+                job.notes.append("re-queued after: " + (job.error or "cancelled while queued"))
+            else:
+                job.notes.append(f"retried after: {job.error}" if job.error else "retried")
             job.state, job.started, job.finished, job.duration_s = "queued", None, None, None
             job.exit_code, job.error, job.progress, job.pid, job.head = None, "", None, None, False
             job.attempts, job.ingested, job.output_bytes, job.audio_result = 0, False, None, None
@@ -385,7 +391,7 @@ class JobQueue:
             job.created = job.rank
         self._discard_scratch(job)
         self._save()
-        log.info("job %s: retried, queued again", job.id)
+        log.info("job %s: %s, queued again", job.id, "re-queued after a cancel" if was == "cancelled" else "retried")
         self._notify(job, "retried")
         self._wake.set()
         return job

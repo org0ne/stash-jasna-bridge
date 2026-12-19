@@ -1697,6 +1697,23 @@ class Batch(unittest.TestCase):
         st, body, _ = self.h.call("POST", f"/jobs/{a}/retry")
         self.assertEqual(st, 409, body); self.assertIn("output already exists", body["error"])
 
+    def test_requeue_a_cancelled_job(self):
+        self.h.call("POST", "/batch/pause", {})
+        st, a, _ = self.submit()
+        a = a["job"]["id"]
+        st, body, _ = self.h.call("DELETE", f"/jobs/{a}")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["job"]["state"], "cancelled")
+        self.h.call("POST", f"/jobs/{a}/ack")
+        st, body, _ = self.h.call("POST", f"/jobs/{a}/retry")
+        self.assertEqual(st, 200, body)
+        job = body["job"]
+        self.assertEqual(job["state"], "queued"); self.assertFalse(job["ingested"])
+        self.assertIsNone(job["finished"]); self.assertIn("re-queued after", job["notes"][-1])
+        self.assertIn("retried", [t["args"].get("event") for t in self.tasks_seen() if "args" in t])
+        self.h.call("POST", "/batch/resume")
+        self.assertEqual(self.wait_state(a, {"done", "failed"}, timeout=20)["state"], "done")
+
     def test_queue_order_from_an_older_state_file(self):
         # Before ranks: a job put back by a pause (head) first, then by submission.
         self.h.jobs.shutdown()
